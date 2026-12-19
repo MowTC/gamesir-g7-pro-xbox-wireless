@@ -37,7 +37,7 @@ The app saves and flushes both complete reads, compares them byte for byte, vali
 
 ## Firmware identity
 
-The JieLi ENC scrambling routine XORs each header byte with the low byte of a 16-bit key, then shifts the key left and conditionally XORs `0x1021`; initial key `FFFF`. The 32-byte flash header must pass CRC16 before its plaintext version/product fields are used. This release requires a header at `0x1000`, flash limit `0x7FF00`, filesystem version 2, block alignment 1, product `JS_3103_DG`, and version **`1.46` or `1.47`**. This is an explicit allowlist, not a minimum-version rule; untested versions such as `1.53` remain blocked.
+The JieLi ENC scrambling routine XORs each header byte with the low byte of a 16-bit key, then shifts the key left and conditionally XORs `0x1021`; initial key `FFFF`. The 32-byte flash header must pass CRC16 before its plaintext version/product fields are used. This release requires a header at `0x1000`, flash limit `0x7FF00`, filesystem version 2, block alignment 1, product `JS_3103_DG`, and version **`1.46` or `1.47`**. This is an explicit allowlist, not a minimum-version rule; untested versions such as `1.53` remain blocked from conversion. In the development branch, integrity verification is separate from conversion eligibility so a valid 1.53 backup can be loaded for research. Conversion still independently requires the allowlisted parsed identity at launch and immediately before starting the updater.
 
 ## Updater preparation
 

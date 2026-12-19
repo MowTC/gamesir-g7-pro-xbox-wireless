@@ -43,6 +43,7 @@ namespace G7ProXboxWireless
             Find<Button>("Scan").Click+=async(s,e)=>await Scan();
             Find<Button>("Backup").Click+=async(s,e)=>await Capture();
             Find<Button>("Resume").Click+=async(s,e)=>await Resume();
+            Find<Button>("CopyReport").Click+=async(s,e)=>await CopyReport();
             Find<Button>("Launch").Click+=async(s,e)=>await Launch();
             Find<Button>("OpenBackups").Click+=(s,e)=> { Directory.CreateDirectory(Path.Combine(data,"backups"));Open(Path.Combine(data,"backups")); };
             Find<Button>("Elevate").Click+=(s,e)=>
@@ -64,13 +65,15 @@ namespace G7ProXboxWireless
         private bool Admin { get { using(var id=WindowsIdentity.GetCurrent())return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator); } }
         private void Update()
         {
-            Find<Button>("Backup").IsEnabled=!busy && backup==null && Devices.Items.Count==1 && Devices.SelectedItem!=null && !launched;
-            Find<Button>("Resume").IsEnabled=!busy && !launched;
+            Find<Button>("Backup").IsEnabled=!busy && !scanning && (backup==null || !backup.CanConvert) && Devices.Items.Count==1 && Devices.SelectedItem!=null && !launched;
+            Find<Button>("Resume").IsEnabled=!busy && !scanning && !launched;
+            Find<Button>("CopyReport").IsEnabled=!busy && !scanning && backup!=null && !launched;
+            Find<CheckBox>("Acknowledge").IsEnabled=!busy && backup!=null && backup.CanConvert && !launched;
             Find<Button>("ChooseFirmware").IsEnabled=!busy && !launched;
             Find<Button>("Scan").IsEnabled=!busy && !scanning;
             Find<Button>("Elevate").Visibility=Admin?Visibility.Collapsed:Visibility.Visible;
             Find<Button>("Elevate").IsEnabled=!busy && !launched;
-            Find<Button>("Launch").IsEnabled=!busy && !scanning && !launched && firmware!=null && backup!=null && cycled && Find<CheckBox>("Acknowledge").IsChecked==true && Match(Devices.SelectedItem as Receiver);
+            Find<Button>("Launch").IsEnabled=!busy && !scanning && !launched && firmware!=null && backup!=null && backup.CanConvert && cycled && Find<CheckBox>("Acknowledge").IsChecked==true && Match(Devices.SelectedItem as Receiver);
         }
         private bool Match(Receiver r) { return r!=null && backup!=null && r.PnpId==backup.DiskPnpId && r.UsbId==backup.UsbId; }
         private void Status(string title,string text,bool error)
@@ -89,12 +92,12 @@ namespace G7ProXboxWireless
         private void Busy(bool value) { busy=value;Find<ProgressBar>("Progress").Visibility=value?Visibility.Visible:Visibility.Collapsed;Devices.IsEnabled=!value;Update(); }
         private async Task Scan()
         {
-            if(busy || scanning || launched)return;scanning=true;
+            if(busy || scanning || launched)return;scanning=true;Update();
             try
             {
                 var selected=Devices.SelectedItem as Receiver;var found=await Task.Run(()=>ReceiverDiscovery.Scan());
                 Devices.ItemsSource=found;Devices.SelectedItem=found.FirstOrDefault(r=>selected!=null && r.PnpId==selected.PnpId)??(found.Count==1?found[0]:null);
-                if(backup!=null)
+                if(backup!=null && backup.CanConvert)
                 {
                     if(found.Count==0)
                     {
@@ -148,34 +151,70 @@ namespace G7ProXboxWireless
         {
             if(!Admin) { Status("Administrator access required","Use Restart as administrator, then select the receiver again. Windows may ask you to approve the restart.",true);return; }
             var receiver=Devices.SelectedItem as Receiver;if(receiver==null)return;
-            Busy(true);string folder=Path.Combine(data,"backups",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));
+            ResetBackup();Busy(true);string folder=Path.Combine(data,"backups",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));
             try
             {
                 Find<ProgressBar>("Progress").Value=0;
                 backup=await Task.Run(()=>BackupService.Capture(receiver,GetReader(),folder,(text,n)=>window.Dispatcher.BeginInvoke(new Action(()=> {Find<TextBlock>("StatusTitle").Text=text;Find<ProgressBar>("Progress").Value=n;}))));
                 backupManifest=Path.Combine(folder,"manifest.json");
-                sawAbsent=cycled=false;Find<TextBlock>("BackupStatus").Text="Verified two-pass backup · "+backup.Product+" "+backup.Version+" · "+folder;
-                Status("Full flash backup verified","Two 512 KiB copies match. Now unplug the receiver for at least 3 seconds, reconnect to the same port, and enter update mode again.",false);
+                ShowVerifiedBackup();
             }
-            catch(Exception e) { backup=null;Status("Backup did not unlock conversion",e.Message+" Any completed files remain in "+folder+". Replug before retrying.",true); }
+            catch(Exception e) { ResetBackup();Status("Backup could not be verified",e.Message+" Any completed files remain in "+folder+". Replug before retrying.",true); }
             finally { Busy(false); }
         }
         private async Task Resume()
         {
             var dialog=new OpenFileDialog {Title="Select this receiver’s verified backup manifest",Filter="Backup manifest (manifest.json)|manifest.json",InitialDirectory=Path.Combine(data,"backups")};
-            if(dialog.ShowDialog(window)!=true)return;Busy(true);backup=null;
-            try { backup=await Task.Run(()=>BackupRecord.Load(dialog.FileName));backupManifest=dialog.FileName;sawAbsent=cycled=false;Find<TextBlock>("BackupStatus").Text="Verified saved backup · "+backup.Product+" "+backup.Version;Status("Backup rechecked","Both complete files match their SHA-256. Replug this receiver in the original port while this app stays open, then enter update mode again.",false); }
-            catch(Exception e) { Status("Backup rejected",e.Message,true); }
+            if(dialog.ShowDialog(window)!=true)return;ResetBackup();Busy(true);
+            try { backup=await Task.Run(()=>BackupRecord.Load(dialog.FileName));backupManifest=dialog.FileName;ShowVerifiedBackup(); }
+            catch(Exception e) { ResetBackup();Status("Backup rejected",e.Message,true); }
+            finally { Busy(false); }
+        }
+        private void ResetBackup()
+        {
+            backup=null;backupManifest=null;sawAbsent=cycled=false;
+            Find<CheckBox>("Acknowledge").IsChecked=false;
+            Find<TextBlock>("BackupStatus").Text="No verified backup loaded.";
+            Find<TextBlock>("ConversionStatus").Text="Requires an allowlisted receiver, verified firmware, a matching backup, and a detected replug.";
+        }
+        private void ShowVerifiedBackup()
+        {
+            sawAbsent=cycled=false;
+            Find<TextBlock>("BackupStatus").Text="Verified two-pass backup · "+backup.Product+" "+backup.Version+" · "+Path.GetDirectoryName(backupManifest);
+            if(backup.CanConvert)
+            {
+                Find<TextBlock>("ConversionStatus").Text="Allowlisted firmware. Replug in the original port and enter update mode again.";
+                Status("Full flash backup verified","Two 512 KiB copies match and the saved hash is verified. Replug in the original port while this app stays open.",false);
+            }
+            else
+            {
+                Find<TextBlock>("ConversionStatus").Text="Conversion blocked: this receiver is not allowlisted. Copy the compatibility report for investigation.";
+                Status("Backup verified — conversion blocked","Your backup is valid for investigation. No firmware will be installed. Use Copy compatibility report to share non-sensitive metadata; keep the actual backup private.",false);
+            }
+        }
+        private async Task CopyReport()
+        {
+            if(backup==null || busy || launched)return;
+            Busy(true);
+            try
+            {
+                var verified=await Task.Run(()=>BackupRecord.Load(backupManifest));
+                Bytes.Require(verified.Sha256==backup.Sha256 && verified.DiskPnpId==backup.DiskPnpId && verified.UsbId==backup.UsbId,"Saved backup identity changed.");
+                Clipboard.SetText(verified.CompatibilityReport());
+                Status("Compatibility report copied","Clipboard contains only receiver product/version (recognized values), fixed flash/header layout, and verification status. Review it before sharing. No upload was performed.",false);
+            }
+            catch(Exception e) { Status("Could not copy report",e.Message,true); }
             finally { Busy(false); }
         }
         private async Task Launch()
         {
             var receiver=Devices.SelectedItem as Receiver;
-            if(firmware==null || backup==null || !cycled || !Match(receiver) || Find<CheckBox>("Acknowledge").IsChecked!=true)return;
+            if(firmware==null || backup==null || !backup.CanConvert || !cycled || !Match(receiver) || Find<CheckBox>("Acknowledge").IsChecked!=true)return;
             Busy(true);
             try
             {
                 var durable=BackupRecord.Load(backupManifest);
+                durable.RequireConversion();
                 Bytes.Require(durable.Sha256==backup.Sha256 && durable.DiskPnpId==backup.DiskPnpId && durable.UsbId==backup.UsbId,"Saved backup identity changed. Conversion blocked.");
                 ReceiverDiscovery.VerifyOnlyReceiver(receiver);
                 // Only standard INQUIRY is sent here; no loader is uploaded before launching the vendor tool.
@@ -186,7 +225,9 @@ namespace G7ProXboxWireless
                 Bytes.Require(Bytes.Hash(File.ReadAllBytes(path))==Bytes.Hash(built),"Prepared updater failed disk verification.");
                 File.WriteAllText(Path.Combine(folder,"preparation.txt"),"Source SHA256: "+FirmwarePackage.OfficialHash+"\r\nPrepared SHA256: "+Bytes.Hash(built)+"\r\nBackup SHA256: "+backup.Sha256+"\r\nChange: PidMatch/enable true -> false; package CRCs and integrity records regenerated. All UFW bytes unchanged. EraseAll, RewriteAuthCode, AutoUpgrade remain false.\r\n");
                 ReceiverDiscovery.VerifyOnlyReceiver(receiver);
-                BackupRecord.Load(backupManifest);
+                var finalBackup=BackupRecord.Load(backupManifest);
+                finalBackup.RequireConversion();
+                Bytes.Require(finalBackup.Sha256==backup.Sha256 && finalBackup.DiskPnpId==backup.DiskPnpId && finalBackup.UsbId==backup.UsbId,"Saved backup identity changed. Conversion blocked.");
                 updater=Process.Start(new ProcessStartInfo(path){UseShellExecute=true,WorkingDirectory=folder});launched=true;timer.Stop();
                 Status("Conversion updater opened — installation not yet confirmed","In the vendor window, choose Install Firmware and wait for green Upgrade SUCCESS. Do not unplug during writing. This app does not infer success from the updater closing. Then follow step 04.",false);
                 Find<TextBlock>("ConversionStatus").Text="Updater opened. Wait for its explicit Upgrade SUCCESS result. Original backup stays in your backups folder.";

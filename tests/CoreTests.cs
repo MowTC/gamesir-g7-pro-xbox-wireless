@@ -67,6 +67,52 @@ internal static class CoreTests
             File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),image147);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),image147);
             var backup147=new BackupRecord { CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic-disk",UsbId="synthetic-usb",Sha256=Bytes.Hash(image147),Product="JS_3103_DG",Version="1.47",TwoPassMatch=true };
             string manifest147=Path.Combine(temp,"manifest-147.json");backup147.Save(manifest147);Check(BackupRecord.Load(manifest147).Version=="1.47","Resume a verified two-pass firmware 1.47 backup");
+            BackupRecord.Load(manifest147).RequireConversion();Check(true,"Allow conversion for verified 1.47 backup");
+            foreach(string version in new[]{"1.52","1.53"})
+            {
+                var newer=Image("JS_3103_DG",version);
+                File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),newer);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),newer);
+                var recordNew=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="PRIVATE-DISK",UsbId="PRIVATE-USB",Sha256=Bytes.Hash(newer),Product="JS_3103_DG",Version=version,TwoPassMatch=true};
+                string pathNew=Path.Combine(temp,"manifest-"+version+".json");recordNew.Save(pathNew);
+                var verified=BackupRecord.Load(pathNew);
+                Check(verified.Version==version && !verified.CanConvert,"Verify and resume unsupported "+version+" backup without enabling conversion");
+                Reject(()=>verified.RequireConversion(),"Final conversion guard rejects "+version);
+                string report=verified.CompatibilityReport();
+                Check(report.Contains("Firmware: "+version) && report.Contains("Conversion: blocked") && report.Contains("Header offset: 0x1000"),"Report shows verified "+version+" identity and blocked status");
+                Check(!report.Contains("PRIVATE-DISK") && !report.Contains("PRIVATE-USB") && !report.Contains(recordNew.Sha256) && !report.Contains(temp) && !report.Contains(recordNew.CreatedUtc),"Report excludes per-device IDs, dump hash, local path and timestamp");
+                byte[] changed=(byte[])newer.Clone();changed[0x5000]^=1;
+                File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),changed);
+                Reject(()=>BackupRecord.Load(pathNew),"Reject corrupted "+version+" backup even in diagnostics mode");
+                File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),changed);
+                Reject(()=>BackupRecord.Load(pathNew),"Reject matching but hash-altered "+version+" backup");
+            }
+            var mislabeled=Image("JS_3103_DG","1.53");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),mislabeled);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),mislabeled);
+            var tampered=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(mislabeled),Product="JS_3103_DG",Version="1.47",TwoPassMatch=true};
+            string tamperedPath=Path.Combine(temp,"manifest-tampered.json");tampered.Save(tamperedPath);
+            Reject(()=>BackupRecord.Load(tamperedPath),"Manifest cannot relabel 1.53 as 1.47");
+            var strange=Image("JS_3103_DG","ABCD");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),strange);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),strange);
+            var strangeRecord=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(strange),Product="JS_3103_DG",Version="ABCD",TwoPassMatch=true};
+            string strangePath=Path.Combine(temp,"manifest-strange.json");strangeRecord.Save(strangePath);
+            var verifiedStrange=BackupRecord.Load(strangePath);
+            Check(!verifiedStrange.CompatibilityReport().Contains("ABCD") && !verifiedStrange.CanConvert,"Unrecognized version text is redacted and blocked");
+            var wrongProduct=Image("PRIVATE-PRODUCT","1.47");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),wrongProduct);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),wrongProduct);
+            var other=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(wrongProduct),Product="PRIVATE-PRODUCT",Version="1.47",TwoPassMatch=true};
+            string otherPath=Path.Combine(temp,"manifest-other.json");other.Save(otherPath);
+            var verifiedOther=BackupRecord.Load(otherPath);
+            Reject(()=>verifiedOther.RequireConversion(),"Valid backup cannot bypass product check");
+            Check(!verifiedOther.CompatibilityReport().Contains("PRIVATE-PRODUCT"),"Unrecognized product metadata is redacted");
+            var misplaced=Image("JS_3103_DG","1.47");Buffer.BlockCopy(misplaced,0x1000,misplaced,0,32);for(int i=0x1000;i<0x1020;i++)misplaced[i]=255;
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),misplaced);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),misplaced);
+            var offsetRecord=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(misplaced),Product="JS_3103_DG",Version="1.47",TwoPassMatch=true};
+            string offsetPath=Path.Combine(temp,"manifest-offset.json");offsetRecord.Save(offsetPath);
+            var verifiedOffset=BackupRecord.Load(offsetPath);
+            Reject(()=>verifiedOffset.RequireConversion(),"Valid backup cannot bypass required header offset");
+            Check(verifiedOffset.CompatibilityReport().Contains("Header offset: 0x0"),"Report reflects actual verified header offset");
+            Reject(()=>new BackupRecord().RequireConversion(),"Unverified record cannot authorize conversion");
+            Reject(()=>new BackupRecord().CompatibilityReport(),"Unverified record cannot produce a report");
             if(args.Length==2)
             {
                 byte[] original=FirmwarePackage.ReadOfficial(args[0]);byte[] built=FirmwarePackage.Build(original);string output=Path.GetFullPath(args[1]);File.WriteAllBytes(output,built);

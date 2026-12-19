@@ -19,7 +19,7 @@ This is a **preview**. The original 1.46 hardware test used the research impleme
 | Conversion package | Original Wuchang **dongle 5.12 PID Protected** updater, exact SHA-256 below |
 | Controller | Existing standard G7 Pro, already paired wirelessly; no controller firmware change |
 
-An unsupported receiver may be readable, but conversion stays blocked. This app is **not** a controller pairing utility. If you need to pair a replacement controller first, use the separate [G7 Pro Pairing project](https://github.com/MowTC/gamesir-g7-pro-pairing).
+An unsupported receiver may be readable, but conversion stays blocked. **Development branch only:** a matching backup with a supported header layout can now be loaded for diagnostics even when conversion is not allowed. Use **Copy compatibility report** after capture or load; the clipboard contains recognized product/version, header offset, fixed flash geometry, and verification status, not dump contents, hashes, USB IDs, paths, or timestamps. No report is uploaded automatically. See [the 1.53 investigation](docs/RECEIVER-1.53.md). The linked v0.1.2 release does not yet have this diagnostics feature. This app is **not** a controller pairing utility. If you need to pair a replacement controller first, use the separate [G7 Pro Pairing project](https://github.com/MowTC/gamesir-g7-pro-pairing).
 
 ## Use the app
 
@@ -59,7 +59,7 @@ On Windows x64 with .NET Framework 4.8:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Package
 ```
 
-No NuGet packages, Python runtime, vendor firmware, or network access are needed to build. The build runs **44 offline checks** for CRCs, container integrity, bounds, flash-command rejection, stock-firmware identification, and backup verification. These include acceptance of 1.47, rejection of untested 1.53 and a different product on 1.47, and resuming a verified 1.47 backup. `bin/` contains the app and test executable; `dist/` contains the portable app ZIP, source ZIP, and checksums. `G7ProXboxWireless.csproj` also supports MSBuild with the .NET Framework 4.8 targeting pack.
+No NuGet packages, Python runtime, vendor firmware, or network access are needed to build. The development build runs offline checks for CRCs, container integrity, bounds, flash-command rejection, stock-firmware identification, and backup verification. These include acceptance of 1.47, verification of 1.52/1.53 backups while rejecting their conversion, report privacy, and rejection of corrupted backups and ineligible products or header offsets. `bin/` contains the app and test executable; `dist/` contains the portable app ZIP, source ZIP, and checksums. `G7ProXboxWireless.csproj` also supports MSBuild with the .NET Framework 4.8 targeting pack.
 
 For the optional real-package offline integration check, supply a legally obtained original updater and an output file **outside the repository**:
 

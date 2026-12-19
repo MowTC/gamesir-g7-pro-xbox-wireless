@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — receiver compatibility diagnostics
+
+- Verify and reopen matching backups from header-compatible receivers independently of conversion eligibility, including 1.53 (issue #3) and 1.52 (issue #2).
+- Add a manually copied, sanitized compatibility report. No automatic uploads or raw dump data.
+- Retain the existing 1.46/1.47 allowlist at the UI and final launch checks; no new firmware writes or restoration support.
+- Expand offline regression checks for unsupported versions, wrong product/header offset, integrity failures, and report redaction.
+
 ## 0.1.2 — community preview — 2026-11-24
 
 - Accept standard `JS_3103_DG` receiver firmware **1.47**, alongside **1.46**. Other stock versions remain blocked.
