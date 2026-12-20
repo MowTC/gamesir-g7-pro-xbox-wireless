@@ -149,6 +149,26 @@ internal static class CoreTests
             var unterminated=Image("JS_3103_DG","1.53");for(int i=0;i<128;i++)RootEntry(unterminated,i,"OTHER",0x4000,0x100,false);
             Check(FlashLayoutDiagnostic.Summarize(unterminated,FirmwareIdentity.Parse(unterminated)).Contains("unavailable"),"Bounded reader rejects unterminated root table");
             Check(FlashLayoutDiagnostic.Summarize(Image("JS_3103_DG","1.53"),FirmwareIdentity.Parse(Image("JS_3103_DG","1.53"))).Contains("unavailable"),"Missing root table remains a diagnostic limitation");
+            // Follow-up diagnostics distinguish parser failure stages without revealing bytes.
+            string failedCrc=FlashLayoutDiagnostic.Summarize(badTable,FirmwareIdentity.Parse(badTable));
+            Check(failedCrc.Contains("4 valid header(s); entry 5 at 0x10A0 failed header CRC") && !failedCrc.Contains("VM: offset"),"Identify first CRC failure and withhold partial region metadata");
+            string failedBounds=FlashLayoutDiagnostic.Summarize(badRange,FirmwareIdentity.Parse(badRange));
+            Check(failedBounds.Contains("5 CRC-valid header(s); terminated") && failedBounds.Contains("first relative range outside flash: entry 5") && failedBounds.Contains("first absolute range outside flash: entry 5"),"Distinguish range failure from CRC failure");
+            var absoluteCandidate=(byte[])layout.Clone();RootEntry(absoluteCandidate,4,"OTHER",0x80f00,0x100,true);
+            string hypothesis=FlashLayoutDiagnostic.Summarize(absoluteCandidate,FirmwareIdentity.Parse(absoluteCandidate));
+            Check(hypothesis.Contains("first relative range outside flash: entry 5") && hypothesis.Contains("absolute-offset hypothesis also fits") && !hypothesis.Contains("VM: offset"),"Report an unconfirmed absolute-offset hypothesis without asserting regions");
+            string absent=FlashLayoutDiagnostic.Summarize(Image("JS_3103_DG","1.53"),FirmwareIdentity.Parse(Image("JS_3103_DG","1.53")));
+            Check(absent.Contains("entry 1 at 0x1020 is a uniform blank block"),"Distinguish a blank first entry from CRC corruption");
+            string noEnd=FlashLayoutDiagnostic.Summarize(unterminated,FirmwareIdentity.Parse(unterminated));
+            Check(noEnd.Contains("128 valid header(s); no terminating entry"),"Identify reached table limit without exposing headers");
+            var plainRoot=(byte[])layout.Clone();for(int i=0;i<5;i++)Buffer.BlockCopy(Enc(Bytes.Part(plainRoot,0x1020+i*32,32)),0,plainRoot,0x1020+i*32,32);
+            string plainReport=FlashLayoutDiagnostic.Summarize(plainRoot,FirmwareIdentity.Parse(plainRoot));
+            Check(plainReport.Contains("Root file table: unavailable under documented format") && plainReport.Contains("Plaintext candidate metadata (unconfirmed format)") && plainReport.Contains("VM: offset 0x7CF00") && !plainReport.Contains("PRIVATE_NAME"),"Fully verified alternate plaintext headers are explicitly labeled unconfirmed");
+            var lonePlain=Image("JS_3103_DG","1.53");RootEntry(lonePlain,0,"VM",0x7cf00,0x2000,true);
+            Buffer.BlockCopy(Enc(Bytes.Part(lonePlain,0x1020,32)),0,lonePlain,0x1020,32);
+            Check(!FlashLayoutDiagnostic.Summarize(lonePlain,FirmwareIdentity.Parse(lonePlain)).Contains("candidate metadata"),"Lone plaintext CRC match cannot assert metadata");
+            var plainDamaged=(byte[])plainRoot.Clone();plainDamaged[0x10a0]^=1;
+            Check(!FlashLayoutDiagnostic.Summarize(plainDamaged,FirmwareIdentity.Parse(plainDamaged)).Contains("candidate metadata"),"Partial plaintext table cannot assert metadata");
             if(args.Length==2)
             {
                 byte[] original=FirmwarePackage.ReadOfficial(args[0]);byte[] built=FirmwarePackage.Build(original);string output=Path.GetFullPath(args[1]);File.WriteAllBytes(output,built);

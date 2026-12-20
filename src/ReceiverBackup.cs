@@ -158,7 +158,7 @@ namespace G7ProXboxWireless
             string product = Product=="JS_3103_DG" ? "JS_3103_DG" : Product=="JS_3103_U_DG" ? "JS_3103_U_DG" : "unrecognized (redacted)";
             string version = Version!=null && Version.Length==4 && Version[0]>='0' && Version[0]<='9' &&
                 Version[1]=='.' && Version[2]>='0' && Version[2]<='9' && Version[3]>='0' && Version[3]<='9' ? Version : "unrecognized (redacted)";
-            return "G7 Pro receiver compatibility report (v0.1.3-test.1, read-only)"+Environment.NewLine+
+            return "G7 Pro receiver compatibility report (v0.1.3-test.2, read-only)"+Environment.NewLine+
                 "Product: "+product+Environment.NewLine+
                 "Firmware: "+version+Environment.NewLine+
                 "Header offset: 0x"+Base.ToString("X")+Environment.NewLine+
@@ -174,54 +174,133 @@ namespace G7ProXboxWireless
     // firmware/fwunpack_newfw.py (MIT). No payload decoding or extraction.
     internal static class FlashLayoutDiagnostic
     {
-        private const string Unavailable="Root file table: unavailable (CRC, bounds, or termination not verified).";
         private static readonly string[] Names={"uboot.boot","app_dir_head","VM","BTIF"};
-        internal static string Summarize(byte[] image,FirmwareIdentity identity)
+        private const int MaxEntries=128;
+        private sealed class ProbeResult
         {
-            if(image==null || image.Length!=0x80000 || identity==null ||
-                identity.Base!=0x1000 || identity.Product!="JS_3103_DG")return Unavailable;
-
-            var ranges=new string[Names.Length];var duplicate=new bool[Names.Length];
-            var offsets=new uint[Names.Length];
-            // Each root entry has a 32-byte independently scrambled header. Require
-            // a valid CRC and bounded range on every entry, and a terminating index.
-            // The 128-entry ceiling is deliberately conservative for diagnostics.
-            for(int i=0;i<128;i++)
+            internal bool Complete;
+            internal int Validated, RelativeBad, AbsoluteBad, End;
+            internal string Failure;
+            internal readonly string[] Ranges=new string[Names.Length];
+            internal readonly bool[] Duplicate=new bool[Names.Length];
+            internal readonly uint[] Offsets=new uint[Names.Length];
+            internal string Stage()
+            {
+                if(!Complete)return Validated+" valid header(s); "+Failure;
+                return Validated+" CRC-valid header(s); terminated; "+
+                    (RelativeBad==0?"all relative ranges fit":"first relative range outside flash: entry "+RelativeBad)+
+                    "; "+(AbsoluteBad==0?"absolute-offset hypothesis also fits (not proof of addressing mode)":"first absolute range outside flash: entry "+AbsoluteBad)+".";
+            }
+            internal bool HasBootOrDirectory { get { return Ranges[0]!=null || Ranges[1]!=null; } }
+            internal string Metadata()
+            {
+                var report=new StringBuilder();
+                for(int n=0;n<Names.Length;n++)
+                {
+                    report.AppendLine();
+                    report.Append(Names[n]+": ");
+                    if(Ranges[n]==null)report.Append("not found at root");
+                    else if(Duplicate[n] || Offsets[n]<(uint)End)report.Append("ambiguous or invalid range");
+                    else report.Append(Ranges[n]);
+                }
+                return report.ToString();
+            }
+        }
+        private static bool Fits(ulong offset,uint length,int capacity)
+        {
+            return offset<=(ulong)capacity && (ulong)length<=(ulong)capacity-offset;
+        }
+        private static string Location(int index,int at)
+        {
+            return "entry "+(index+1)+" at 0x"+at.ToString("X");
+        }
+        private static ProbeResult Probe(byte[] image,FirmwareIdentity identity,bool scrambled)
+        {
+            var result=new ProbeResult();
+            // Inspect only the documented fixed starting point, using either the
+            // public standard header format or an unmodified (plaintext) header.
+            // Never search for or derive any device-specific key.
+            for(int i=0;i<MaxEntries;i++)
             {
                 int at=identity.Base+32+i*32;
-                byte[] h=Bytes.Part(image,at,32);ushort key=65535;
-                for(int n=0;n<h.Length;n++) {h[n]^=(byte)key;key=(ushort)((key<<1)^((key&0x8000)!=0?0x1021:0));}
+                byte[] h=Bytes.Part(image,at,32);
+                if(h.All(b=>b==0xff) || h.All(b=>b==0))
+                {
+                    result.Failure=Location(i,at)+" is a uniform blank block.";return result;
+                }
+                if(scrambled)
+                {
+                    ushort key=65535;
+                    for(int n=0;n<h.Length;n++) {h[n]^=(byte)key;key=(ushort)((key<<1)^((key&0x8000)!=0?0x1021:0));}
+                }
                 ushort crc=Bytes.U16(h,0);
-                if(crc==0 || crc!=Bytes.Crc16(Bytes.Part(h,2,30)))return Unavailable;
+                if(crc==0 || crc!=Bytes.Crc16(Bytes.Part(h,2,30)))
+                {
+                    result.Failure=Location(i,at)+(crc==0?" has a zero CRC (not accepted).":" failed header CRC.");return result;
+                }
+                result.Validated++;
                 uint rel=Bytes.U32(h,4),len=Bytes.U32(h,8);
                 ulong absolute=(ulong)identity.Base+rel;
-                if(absolute>(ulong)image.Length || (ulong)len>(ulong)image.Length-absolute)return Unavailable;
-                // Names are strictly filtered; unknown names, CRCs, contents and flags are never emitted.
+                bool relativeFits=Fits(absolute,len,image.Length);
+                if(!relativeFits && result.RelativeBad==0)result.RelativeBad=i+1;
+                if(!Fits(rel,len,image.Length) && result.AbsoluteBad==0)result.AbsoluteBad=i+1;
+                // Do not print raw CRC values, arbitrary names, data bytes, or
+                // offsets belonging to unrecognized entries.
                 string name=Bytes.Text(Bytes.Part(h,16,16));
                 for(int n=0;n<Names.Length;n++)
                 {
                     if(!String.Equals(name,Names[n],StringComparison.OrdinalIgnoreCase))continue;
-                    if(ranges[n]!=null)duplicate[n]=true;
-                    if(len==0) { ranges[n]="invalid zero length";duplicate[n]=true; }
-                    else { offsets[n]=(uint)absolute; ranges[n]="offset 0x"+absolute.ToString("X")+", length 0x"+len.ToString("X"); }
+                    if(result.Ranges[n]!=null)result.Duplicate[n]=true;
+                    if(len==0 || !relativeFits)
+                    {
+                        result.Ranges[n]="invalid range";result.Duplicate[n]=true;
+                    }
+                    else
+                    {
+                        result.Offsets[n]=(uint)absolute;
+                        result.Ranges[n]="offset 0x"+absolute.ToString("X")+", length 0x"+len.ToString("X");
+                    }
                 }
                 if(Bytes.U16(h,14)!=0)
                 {
-                    var report=new StringBuilder("Root file table: CRC-checked, bounded, terminated; top-level metadata only.");
-                    for(int n=0;n<Names.Length;n++)
-                    {
-                        report.AppendLine();
-                        report.Append(Names[n]+": ");
-                        if(ranges[n]==null)report.Append("not found at root");
-                        else if(duplicate[n] || offsets[n]<(uint)(at+32))report.Append("ambiguous or invalid range");
-                        else report.Append(ranges[n]);
-                    }
-                    report.AppendLine();
-                    report.Append("Root metadata does not identify nested regions or prove safe conversion or retention of pairing/settings.");
-                    return report.ToString();
+                    result.Complete=true;result.End=at+32;return result;
                 }
             }
-            return Unavailable;
+            result.Failure="no terminating entry within "+MaxEntries+" headers.";
+            return result;
+        }
+        internal static string Summarize(byte[] image,FirmwareIdentity identity)
+        {
+            if(image==null || image.Length!=0x80000 || identity==null ||
+                identity.Base!=0x1000 || identity.Product!="JS_3103_DG")
+                return "Root file table: unavailable (unsupported diagnostic input).";
+
+            var documented=Probe(image,identity,true);
+            var report=new StringBuilder();
+            if(documented.Complete && documented.RelativeBad==0)
+            {
+                report.Append("Root file table: CRC-checked, bounded, terminated; top-level metadata only.");
+                report.AppendLine();report.Append("Documented fixed-format probe: "+documented.Stage());
+                report.Append(documented.Metadata());
+            }
+            else
+            {
+                report.Append("Root file table: unavailable under documented format.");
+                report.AppendLine();report.Append("Documented fixed-format probe: "+documented.Stage());
+                var plain=Probe(image,identity,false);
+                report.AppendLine();report.Append("Plaintext hypothesis: "+plain.Stage());
+                // Require multiple CRC-valid entries and a recognized structural
+                // name before showing candidate metadata. Never treat this as
+                // hardware-validated or a reason to unlock conversion.
+                if(plain.Complete && plain.RelativeBad==0 && plain.Validated>=2 && plain.HasBootOrDirectory)
+                {
+                    report.AppendLine();report.Append("Plaintext candidate metadata (unconfirmed format):");
+                    report.Append(plain.Metadata());
+                }
+            }
+            report.AppendLine();
+            report.Append("Root metadata does not identify nested regions or prove safe conversion or retention of pairing/settings.");
+            return report.ToString();
         }
     }
 

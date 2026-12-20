@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3-test.2 — diagnostic follow-up
+
+- Based on Jared's verified 1.53 backup report, distinguish first-entry blank/CRC failure, bounds failure and missing termination; include only the entry index and fixed header address, not CRC values or contents.
+- Check the documented fixed header format and an explicitly unconfirmed plaintext hypothesis only at the fixed table start. Test absolute versus relative range validity without asserting an alternate addressing mode.
+- Retain the original conversion allowlist and no restore operation; no hardware compatibility claim follows from the new diagnostics.
+
 ## 0.1.3-test.1 — receiver compatibility diagnostics prerelease
 
 - Verify and reopen matching backups from header-compatible receivers independently of conversion eligibility, including 1.53 (issue #3) and 1.52 (issue #2).
