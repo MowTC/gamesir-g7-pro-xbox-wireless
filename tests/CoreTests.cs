@@ -27,6 +27,14 @@ internal static class CoreTests
         for(int i=16;i<32;i++)raw[i]=255;Buffer.BlockCopy(Encoding.ASCII.GetBytes(product),0,raw,16,product.Length);
         h=Enc(raw);Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));raw=Enc(h);Buffer.BlockCopy(raw,0,image,0x1000,32);return image;
     }
+    private static void RootEntry(byte[] image,int index,string name,uint absolute,uint size,bool last)
+    {
+        var h=new byte[32];Bytes.Put32(h,4,absolute-0x1000);Bytes.Put32(h,8,size);
+        if(last)Bytes.Put16(h,14,1);
+        Buffer.BlockCopy(Encoding.ASCII.GetBytes(name),0,h,16,name.Length);
+        Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));
+        Buffer.BlockCopy(Enc(h),0,image,0x1020+32*index,32);
+    }
     private static int Main(string[] args)
     {
         string temp=Path.Combine(Path.GetTempPath(),"G7ProXboxWireless-tests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);
@@ -113,6 +121,34 @@ internal static class CoreTests
             Check(verifiedOffset.CompatibilityReport().Contains("Header offset: 0x0"),"Report reflects actual verified header offset");
             Reject(()=>new BackupRecord().RequireConversion(),"Unverified record cannot authorize conversion");
             Reject(()=>new BackupRecord().CompatibilityReport(),"Unverified record cannot produce a report");
+            // Synthetic fixtures describe root headers only; these are not hardware dumps.
+            var layout=Image("JS_3103_DG","1.53");
+            RootEntry(layout,0,"uboot.boot",0x2000,0x2000,false);
+            RootEntry(layout,1,"app_dir_head",0x4000,0x70000,false);
+            RootEntry(layout,2,"VM",0x7cf00,0x2000,false);
+            RootEntry(layout,3,"BTIF",0x7ef00,0x100,false);
+            RootEntry(layout,4,"PRIVATE_NAME",0x7f000,0x100,true);
+            string summary=FlashLayoutDiagnostic.Summarize(layout,FirmwareIdentity.Parse(layout));
+            Check(summary.Contains("CRC-checked") && summary.Contains("VM: offset 0x7CF00, length 0x2000") && summary.Contains("BTIF: offset 0x7EF00, length 0x100"),"Report conditional VM/BTIF ranges from verified synthetic root");
+            Check(summary.Contains("uboot.boot: offset 0x2000") && summary.Contains("app_dir_head: offset 0x4000") && !summary.Contains("PRIVATE_NAME"),"Report only allowlisted structural names");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),layout);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),layout);
+            var layoutRecord=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(layout),Product="JS_3103_DG",Version="1.53",TwoPassMatch=true};
+            string layoutPath=Path.Combine(temp,"manifest-layout.json");layoutRecord.Save(layoutPath);
+            var layoutVerified=BackupRecord.Load(layoutPath);
+            Check(layoutVerified.CompatibilityReport().Contains("VM: offset 0x7CF00") && !layoutVerified.CanConvert,"Layout report is integrated without enabling unsupported conversion");
+            var badTable=(byte[])layout.Clone();badTable[0x1020+4*32]^=1;
+            Check(FlashLayoutDiagnostic.Summarize(badTable,FirmwareIdentity.Parse(badTable)).Contains("unavailable"),"Invalid trailing entry CRC withholds partial layout");
+            var badRange=(byte[])layout.Clone();RootEntry(badRange,4,"OTHER",0x7f000,0xffffffff,true);
+            Check(FlashLayoutDiagnostic.Summarize(badRange,FirmwareIdentity.Parse(badRange)).Contains("unavailable"),"Reject overflowing root range");
+            var duplicate=(byte[])layout.Clone();RootEntry(duplicate,4,"VM",0x7df00,0x1000,true);
+            Check(FlashLayoutDiagnostic.Summarize(duplicate,FirmwareIdentity.Parse(duplicate)).Contains("VM: ambiguous"),"Duplicate named regions are not asserted");
+            var overlap=(byte[])layout.Clone();RootEntry(overlap,2,"VM",0x1020,0x100,false);
+            Check(FlashLayoutDiagnostic.Summarize(overlap,FirmwareIdentity.Parse(overlap)).Contains("VM: ambiguous"),"A region overlapping the table is not asserted");
+            var noRegions=Image("JS_3103_DG","1.53");RootEntry(noRegions,0,"UNKNOWN",0x2000,0x100,true);
+            Check(FlashLayoutDiagnostic.Summarize(noRegions,FirmwareIdentity.Parse(noRegions)).Contains("VM: not found at root"),"Absent root entry is not treated as absence from flash");
+            var unterminated=Image("JS_3103_DG","1.53");for(int i=0;i<128;i++)RootEntry(unterminated,i,"OTHER",0x4000,0x100,false);
+            Check(FlashLayoutDiagnostic.Summarize(unterminated,FirmwareIdentity.Parse(unterminated)).Contains("unavailable"),"Bounded reader rejects unterminated root table");
+            Check(FlashLayoutDiagnostic.Summarize(Image("JS_3103_DG","1.53"),FirmwareIdentity.Parse(Image("JS_3103_DG","1.53"))).Contains("unavailable"),"Missing root table remains a diagnostic limitation");
             if(args.Length==2)
             {
                 byte[] original=FirmwarePackage.ReadOfficial(args[0]);byte[] built=FirmwarePackage.Build(original);string output=Path.GetFullPath(args[1]);File.WriteAllBytes(output,built);

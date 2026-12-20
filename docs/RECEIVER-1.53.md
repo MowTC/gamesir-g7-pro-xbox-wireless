@@ -10,10 +10,11 @@ Status: backup reported working; conversion and restoration **not verified**. Th
 
 ## Collect read-only data
 
-1. Build this development branch on Windows x64 using the existing build script. Do not use the existing stable release download for the new feature.
+1. Download the Windows x64 diagnostics prerelease v0.1.3-test.1 from the [test release](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/releases/tag/v0.1.3-test.1), extract it and run the app. Do not use v0.1.2 for the new feature. No vendor updater is needed to load or inspect an existing backup.
 2. In the app, use **Load verified backup…** and select the existing backup's manifest.json. The app reopens both full dumps, checks their equality and stored SHA-256 locally, parses the header, and distinguishes verified backup from eligibility. No receiver connection is required to load an existing backup.
 3. Click **Copy compatibility report**. Review the clipboard and share only that report, plus controller model/firmware, receiver firmware from USB descriptors if available, and OS. Do not share raw images, manifests, dump hashes, device IDs, logs containing paths or serials, credentials, or other device-specific material.
-4. If you already have independently decoded the regions using your own tools, report only the named VM and BTIF region offsets and lengths (or unknown). Do not provide contents, keys, or identifiers, and do not infer offsets based on older versions. The app's report does not currently decode the internal application file table or establish which regions are preserved.
+4. The report now attempts a bounded, CRC-checked top-level JLFS table read and prints only recognized region offsets and lengths (uboot.boot, app_dir_head, VM, BTIF), when verifiable. "Not found at root" does not mean absent from the firmware. "Unavailable" means the metadata reader could not validate the table, not necessarily a corrupt backup or incompatible receiver.
+5. If you already have independently decoded the regions using your own tools, report only the named VM and BTIF region offsets and lengths (or unknown). Do not provide contents, keys, or identifiers, and do not infer offsets based on older versions. The app's report does not decode the nested application file table or establish which regions are preserved.
 
 ## Before considering an experimental flash
 

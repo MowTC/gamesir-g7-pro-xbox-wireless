@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased — receiver compatibility diagnostics
+## 0.1.3-test.1 — receiver compatibility diagnostics prerelease
 
 - Verify and reopen matching backups from header-compatible receivers independently of conversion eligibility, including 1.53 (issue #3) and 1.52 (issue #2).
-- Add a manually copied, sanitized compatibility report. No automatic uploads or raw dump data.
+- Add a manually copied, sanitized compatibility report. Inspect only recognized top-level JLFS metadata when the bounded table verifies; never decode or export contents. No automatic uploads or raw dump data.
 - Retain the existing 1.46/1.47 allowlist at the UI and final launch checks; no new firmware writes or restoration support.
 - Expand offline regression checks for unsupported versions, wrong product/header offset, integrity failures, and report redaction.
 

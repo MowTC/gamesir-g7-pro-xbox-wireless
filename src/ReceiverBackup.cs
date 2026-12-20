@@ -158,7 +158,7 @@ namespace G7ProXboxWireless
             string product = Product=="JS_3103_DG" ? "JS_3103_DG" : Product=="JS_3103_U_DG" ? "JS_3103_U_DG" : "unrecognized (redacted)";
             string version = Version!=null && Version.Length==4 && Version[0]>='0' && Version[0]<='9' &&
                 Version[1]=='.' && Version[2]>='0' && Version[2]<='9' && Version[3]>='0' && Version[3]<='9' ? Version : "unrecognized (redacted)";
-            return "G7 Pro receiver compatibility report (read-only)"+Environment.NewLine+
+            return "G7 Pro receiver compatibility report (v0.1.3-test.1, read-only)"+Environment.NewLine+
                 "Product: "+product+Environment.NewLine+
                 "Firmware: "+version+Environment.NewLine+
                 "Header offset: 0x"+Base.ToString("X")+Environment.NewLine+
@@ -167,6 +167,61 @@ namespace G7ProXboxWireless
                 "Conversion: "+(CanConvert?"allowlisted (other launch checks still required)":"blocked — unvalidated configuration")+Environment.NewLine+
                 "Restoration: not tested; no recovery guarantee"+Environment.NewLine+
                 "No flash writes performed by report generation.";
+        }
+    }
+
+    // Metadata-only reader for the top-level JLFS entries described in jl-misctools
+    // firmware/fwunpack_newfw.py (MIT). No payload decoding or extraction.
+    internal static class FlashLayoutDiagnostic
+    {
+        private const string Unavailable="Root file table: unavailable (CRC, bounds, or termination not verified).";
+        private static readonly string[] Names={"uboot.boot","app_dir_head","VM","BTIF"};
+        internal static string Summarize(byte[] image,FirmwareIdentity identity)
+        {
+            if(image==null || image.Length!=0x80000 || identity==null ||
+                identity.Base!=0x1000 || identity.Product!="JS_3103_DG")return Unavailable;
+
+            var ranges=new string[Names.Length];var duplicate=new bool[Names.Length];
+            var offsets=new uint[Names.Length];
+            // Each root entry has a 32-byte independently scrambled header. Require
+            // a valid CRC and bounded range on every entry, and a terminating index.
+            // The 128-entry ceiling is deliberately conservative for diagnostics.
+            for(int i=0;i<128;i++)
+            {
+                int at=identity.Base+32+i*32;
+                byte[] h=Bytes.Part(image,at,32);ushort key=65535;
+                for(int n=0;n<h.Length;n++) {h[n]^=(byte)key;key=(ushort)((key<<1)^((key&0x8000)!=0?0x1021:0));}
+                ushort crc=Bytes.U16(h,0);
+                if(crc==0 || crc!=Bytes.Crc16(Bytes.Part(h,2,30)))return Unavailable;
+                uint rel=Bytes.U32(h,4),len=Bytes.U32(h,8);
+                ulong absolute=(ulong)identity.Base+rel;
+                if(absolute>(ulong)image.Length || (ulong)len>(ulong)image.Length-absolute)return Unavailable;
+                // Names are strictly filtered; unknown names, CRCs, contents and flags are never emitted.
+                string name=Bytes.Text(Bytes.Part(h,16,16));
+                for(int n=0;n<Names.Length;n++)
+                {
+                    if(!String.Equals(name,Names[n],StringComparison.OrdinalIgnoreCase))continue;
+                    if(ranges[n]!=null)duplicate[n]=true;
+                    if(len==0) { ranges[n]="invalid zero length";duplicate[n]=true; }
+                    else { offsets[n]=(uint)absolute; ranges[n]="offset 0x"+absolute.ToString("X")+", length 0x"+len.ToString("X"); }
+                }
+                if(Bytes.U16(h,14)!=0)
+                {
+                    var report=new StringBuilder("Root file table: CRC-checked, bounded, terminated; top-level metadata only.");
+                    for(int n=0;n<Names.Length;n++)
+                    {
+                        report.AppendLine();
+                        report.Append(Names[n]+": ");
+                        if(ranges[n]==null)report.Append("not found at root");
+                        else if(duplicate[n] || offsets[n]<(uint)(at+32))report.Append("ambiguous or invalid range");
+                        else report.Append(ranges[n]);
+                    }
+                    report.AppendLine();
+                    report.Append("Root metadata does not identify nested regions or prove safe conversion or retention of pairing/settings.");
+                    return report.ToString();
+                }
+            }
+            return Unavailable;
         }
     }
 
@@ -180,16 +235,17 @@ namespace G7ProXboxWireless
         [DataMember] public string Scope="Entire addressable SPI NOR including 0x7ff00 reserved tail; excludes OTP/eFuses and other chips. Restoration not tested or included.";
         // Derived exclusively from the verified image, never trusted from serialized metadata.
         internal FirmwareIdentity Identity { get; private set; }
+        private string layoutReport;
         internal bool CanConvert { get { return Identity!=null && Identity.CanConvert; } }
         internal void RequireConversion() { Bytes.Require(Identity!=null,"Backup has not been verified."); Identity.RequireStock(); }
-        internal string CompatibilityReport() { Bytes.Require(Identity!=null,"Backup has not been verified."); return Identity.CompatibilityReport(); }
+        internal string CompatibilityReport() { Bytes.Require(Identity!=null,"Backup has not been verified."); return Identity.CompatibilityReport()+Environment.NewLine+layoutReport; }
         internal static BackupRecord Load(string manifest)
         {
             BackupRecord r; using(var s=File.OpenRead(manifest)) { Bytes.Require(s.Length<16384,"Invalid backup manifest size."); r=(BackupRecord)new DataContractJsonSerializer(typeof(BackupRecord)).ReadObject(s); }
             Bytes.Require(r!=null && r.Schema=="g7pro-xbox-backup-v1" && r.TwoPassMatch && r.Capacity==0x80000 && r.Pass1=="flash-pass-1.bin" && r.Pass2=="flash-pass-2.bin","Backup manifest is incomplete or unsupported.");
             string folder=Path.GetDirectoryName(Path.GetFullPath(manifest)); byte[] a=ReadImage(Path.Combine(folder,r.Pass1)),b=ReadImage(Path.Combine(folder,r.Pass2));
             Bytes.Require(a.SequenceEqual(b) && Bytes.Hash(a)==r.Sha256,"Backup copies differ or fail their SHA-256 check.");
-            var id=FirmwareIdentity.Parse(a); Bytes.Require(id.Product==r.Product && id.Version==r.Version,"Manifest identity differs from its flash data."); r.Identity=id;
+            var id=FirmwareIdentity.Parse(a); Bytes.Require(id.Product==r.Product && id.Version==r.Version,"Manifest identity differs from its flash data."); r.Identity=id;r.layoutReport=FlashLayoutDiagnostic.Summarize(a,id);
             Bytes.Require(!String.IsNullOrEmpty(r.DiskPnpId) && !String.IsNullOrEmpty(r.UsbId),"Backup receiver identity missing."); return r;
         }
         private static byte[] ReadImage(string path) { Bytes.Require(new FileInfo(path).Length==0x80000,"Backup image size is incorrect."); return File.ReadAllBytes(path); }

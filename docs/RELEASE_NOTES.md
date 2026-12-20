@@ -1,18 +1,14 @@
-## Stock receiver firmware 1.47 support
+# G7 Pro Xbox Wireless v0.1.3-test.1 — Receiver diagnostics
 
-**G7 Pro Xbox Wireless v0.1.2** now accepts standard `JS_3103_DG` receivers on stock firmware **1.46 or 1.47** for conversion using the same pinned official Wuchang dongle **5.12** package.
+Test prerelease for [issue #2 (1.52)](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/issues/2) and [issue #3 (1.53)](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/issues/3).
 
-Thank you to **[@baptisteba](https://github.com/baptisteba)** for testing and documenting a successful **1.47 → 5.12** conversion on **Xbox Series X** in [issue #1](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/issues/1). Their unchanged standard controller reconnected without re-pairing, and they report wireless operation after power-cycling both the controller and console. Their test used v0.1.1 built from source with only the stock-version allowlist extended to include 1.47. The original project hardware test covered 1.46 on Xbox Series S. The maintainer has not independently repeated the 1.47 hardware test.
+**This does not enable experimental flashing of 1.52 or 1.53.** Their conversion remains blocked; only previously allowlisted 1.46/1.47 can use the existing conversion workflow. Restoration remains untested and unavailable.
 
-### Changes
+- Reopen valid two-pass backups from newer header-compatible receivers without treating successful capture as an error.
+- Copy a sanitized compatibility report. The optional root-table diagnostic reports only CRC-checked, bounded region offsets and lengths for recognized names; it never decodes or exports payloads. Unknown/ambiguous regions or unavailable metadata are reported as such.
+- Verify backup integrity and independently enforce the original conversion allowlist at both launch checks.
+- Additional synthetic offline regression tests; no physical 1.52/1.53 conversion or restoration has been verified.
 
-- Add **1.47** to the explicit stock-version allowlist. Untested versions, including **1.53**, remain blocked.
-- Retain the existing product, flash-layout, JEDEC, exact official-package hash, two-pass backup, and observed-replug checks.
-- Add regression checks for 1.47 acceptance, 1.53 rejection, wrong-product rejection on 1.47, and loading a verified 1.47 backup.
-- Update the app's compatibility notice and documentation with credit for the community hardware report.
+**Test instructions:** Download the Windows x64 ZIP, extract, and use **Load verified backup…** with the manifest from your existing capture, or capture a new backup with the existing read-only backup workflow. Select **Copy compatibility report**, review it, and post the text to the relevant issue with controller model/firmware and OS. No firmware updater is needed to inspect an existing backup. Do not publish your dumps, manifest, IDs, hashes, keys, or private logs. See docs/RECEIVER-1.53.md.
 
-**Validation:** 44 offline checks, plus three optional integration checks against the real official updater. No hardware is flashed by these tests.
-
-Download **G7ProXboxWireless-0.1.2-win-x64.zip**, extract it, and follow the included README. Requires Windows 10/11 x64 and .NET Framework 4.8; backup requires administrator access. The executable is unsigned. Source and SHA-256 checksums are also attached.
-
-This remains a **community preview**. Other receiver versions, audio features, and long-term compatibility are unverified. Firmware conversion can make a receiver unusable. Backups exclude OTP/eFuses; restoration remains untested and is not included. Users supply GameSir's original updater locally; no vendor firmware or private device dumps are bundled.
+The unsigned executable requires Windows 10/11 x64 and .NET Framework 4.8; hardware capture requires administrator access. Source and SHA-256 checksums are attached. No vendor firmware or personal dumps are bundled. v0.1.2 remains unchanged.
