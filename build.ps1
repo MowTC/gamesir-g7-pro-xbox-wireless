@@ -19,9 +19,9 @@ try {
     if ($Package) {
         New-Item -ItemType Directory -Force dist | Out-Null
         $release = @('bin\G7ProXboxWireless.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'docs')
-        Compress-Archive -LiteralPath $release -DestinationPath dist\G7ProXboxWireless-0.1.3-test.2-win-x64.zip -Force
+        Compress-Archive -LiteralPath $release -DestinationPath dist\G7ProXboxWireless-0.1.3-test.3-win-x64.zip -Force
         $source = @('src', 'tests', 'docs', '.github', 'build.ps1', 'G7ProXboxWireless.csproj', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', '.gitignore')
-        Compress-Archive -LiteralPath $source -DestinationPath dist\G7ProXboxWireless-0.1.3-test.2-source.zip -Force
+        Compress-Archive -LiteralPath $source -DestinationPath dist\G7ProXboxWireless-0.1.3-test.3-source.zip -Force
         Get-FileHash dist\*.zip -Algorithm SHA256 | ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + (Split-Path $_.Path -Leaf) } | Set-Content dist\SHA256SUMS.txt
     }
 } finally { Pop-Location }

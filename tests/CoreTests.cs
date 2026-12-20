@@ -27,10 +27,10 @@ internal static class CoreTests
         for(int i=16;i<32;i++)raw[i]=255;Buffer.BlockCopy(Encoding.ASCII.GetBytes(product),0,raw,16,product.Length);
         h=Enc(raw);Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));raw=Enc(h);Buffer.BlockCopy(raw,0,image,0x1000,32);return image;
     }
-    private static void RootEntry(byte[] image,int index,string name,uint absolute,uint size,bool last)
+    private static void RootEntry(byte[] image,int index,string name,uint absolute,uint size,bool last,byte flags=0)
     {
         var h=new byte[32];Bytes.Put32(h,4,absolute-0x1000);Bytes.Put32(h,8,size);
-        if(last)Bytes.Put16(h,14,1);
+        h[12]=flags;if(last)Bytes.Put16(h,14,1);
         Buffer.BlockCopy(Encoding.ASCII.GetBytes(name),0,h,16,name.Length);
         Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));
         Buffer.BlockCopy(Enc(h),0,image,0x1020+32*index,32);
@@ -169,6 +169,24 @@ internal static class CoreTests
             Check(!FlashLayoutDiagnostic.Summarize(lonePlain,FirmwareIdentity.Parse(lonePlain)).Contains("candidate metadata"),"Lone plaintext CRC match cannot assert metadata");
             var plainDamaged=(byte[])plainRoot.Clone();plainDamaged[0x10a0]^=1;
             Check(!FlashLayoutDiagnostic.Summarize(plainDamaged,FirmwareIdentity.Parse(plainDamaged)).Contains("candidate metadata"),"Partial plaintext table cannot assert metadata");
+            // Jared's actual test.2 result is a complete table with one failing
+            // relative range; the geometry below is synthetic, not his dump.
+            var terminalTail=(byte[])layout.Clone();RootEntry(terminalTail,4,"PRIVATE_TAIL",0x80f00,0x100,true,0x10);
+            string tail=FlashLayoutDiagnostic.Summarize(terminalTail,FirmwareIdentity.Parse(terminalTail));
+            Check(tail.Contains("Entry 5 (name redacted; reserved marker set; terminal): length 0x100; relative: outside flash; absolute: 0x7FF00..0x80000 [extends into reserved tail]") && !tail.Contains("PRIVATE_TAIL"),"Bounded terminal range is compared without exposing unknown name or claiming addressing mode");
+            Check(tail.Contains("Entry 3 (VM; reserved marker clear): length 0x2000; relative: 0x7CF00..0x7EF00; absolute: 0x7BF00..0x7DF00"),"Recognized regions include both candidate interpretations");
+            Check(tail.Contains("Root address comparison (candidates only") && tail.Contains("A fitting range does not establish the addressing mode"),"Candidate ranges remain explicitly unconfirmed");
+            Check(!failedCrc.Contains("Root address comparison"),"Incomplete invalid table withholds candidate geometry");
+            Check(!noEnd.Contains("Root address comparison"),"Unterminated table withholds candidate geometry");
+            Check(failedBounds.Contains("both candidates outside flash; range withheld") && !failedBounds.Contains("FFFFFFFF"),"Unbounded geometry is withheld rather than exporting arbitrary fields");
+            var hidden=(byte[])layout.Clone();RootEntry(hidden,1,"PRIVATE_MIDDLE",0x4000,0x100,false);
+            string hiddenReport=FlashLayoutDiagnostic.Summarize(hidden,FirmwareIdentity.Parse(hidden));
+            Check(!hiddenReport.Contains("PRIVATE_MIDDLE") && !hiddenReport.Contains("Entry 2 ("),"Unrecognized nonterminal fitting entry is not exported");
+            string tableOverlap=FlashLayoutDiagnostic.Summarize(overlap,FirmwareIdentity.Parse(overlap));
+            Check(tableOverlap.Contains("relative: 0x1020..0x1120 [intersects root header/table]"),"Candidate intersection with the header/table is labeled");
+            var baseline=(byte[])terminalTail.Clone();byte[] stock147=Image("JS_3103_DG","1.47");Buffer.BlockCopy(stock147,0x1000,baseline,0x1000,32);
+            var stockId=FirmwareIdentity.Parse(baseline);
+            Check(stockId.CanConvert && FlashLayoutDiagnostic.Summarize(baseline,stockId).Contains("Entry 5 (name redacted; reserved marker set; terminal)"),"Same comparison is available for known-version baseline without altering allowlist");
             if(args.Length==2)
             {
                 byte[] original=FirmwarePackage.ReadOfficial(args[0]);byte[] built=FirmwarePackage.Build(original);string output=Path.GetFullPath(args[1]);File.WriteAllBytes(output,built);

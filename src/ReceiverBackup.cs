@@ -158,7 +158,7 @@ namespace G7ProXboxWireless
             string product = Product=="JS_3103_DG" ? "JS_3103_DG" : Product=="JS_3103_U_DG" ? "JS_3103_U_DG" : "unrecognized (redacted)";
             string version = Version!=null && Version.Length==4 && Version[0]>='0' && Version[0]<='9' &&
                 Version[1]=='.' && Version[2]>='0' && Version[2]<='9' && Version[3]>='0' && Version[3]<='9' ? Version : "unrecognized (redacted)";
-            return "G7 Pro receiver compatibility report (v0.1.3-test.2, read-only)"+Environment.NewLine+
+            return "G7 Pro receiver compatibility report (v0.1.3-test.3, read-only)"+Environment.NewLine+
                 "Product: "+product+Environment.NewLine+
                 "Firmware: "+version+Environment.NewLine+
                 "Header offset: 0x"+Base.ToString("X")+Environment.NewLine+
@@ -176,6 +176,13 @@ namespace G7ProXboxWireless
     {
         private static readonly string[] Names={"uboot.boot","app_dir_head","VM","BTIF"};
         private const int MaxEntries=128;
+        private sealed class EntryGeometry
+        {
+            internal int Number;
+            internal uint DeclaredOffset,Length;
+            internal string KnownName;
+            internal bool Reserved,Terminal;
+        }
         private sealed class ProbeResult
         {
             internal bool Complete;
@@ -184,6 +191,47 @@ namespace G7ProXboxWireless
             internal readonly string[] Ranges=new string[Names.Length];
             internal readonly bool[] Duplicate=new bool[Names.Length];
             internal readonly uint[] Offsets=new uint[Names.Length];
+            internal readonly List<EntryGeometry> Entries=new List<EntryGeometry>();
+            private static string Candidate(ulong start,uint length,int baseOffset,int tableEnd,int capacity)
+            {
+                if(!Fits(start,length,capacity))return "outside flash";
+                if(length==0)return "empty range";
+                ulong end=start+length;
+                string value="0x"+start.ToString("X")+"..0x"+end.ToString("X");
+                if(start<(ulong)tableEnd && end>(ulong)baseOffset)value+=" [intersects root header/table]";
+                if(end>0x7ff00)value+=" [extends into reserved tail]";
+                return value;
+            }
+            internal string CompareGeometry(int baseOffset,int capacity)
+            {
+                // Only a fully CRC-checked, terminated table can yield this
+                // structural report. Keep unknown names redacted. Show bounded
+                // geometry of named, range-failing, and terminal entries only.
+                if(!Complete)return "";
+                var report=new StringBuilder();
+                report.AppendLine();
+                report.Append("Root address comparison (candidates only; end exclusive; physical flash 0x80000, header limit 0x7FF00):");
+                foreach(var entry in Entries)
+                {
+                    ulong relativeStart=(ulong)baseOffset+entry.DeclaredOffset;
+                    bool relativeFits=Fits(relativeStart,entry.Length,capacity);
+                    bool absoluteFits=Fits(entry.DeclaredOffset,entry.Length,capacity);
+                    if(entry.KnownName==null && !entry.Terminal && relativeFits && absoluteFits)continue;
+                    report.AppendLine();
+                    report.Append("Entry "+entry.Number+" ("+(entry.KnownName??"name redacted")+"; reserved marker "+(entry.Reserved?"set":"clear")+(entry.Terminal?"; terminal":"")+"): ");
+                    if(!relativeFits && !absoluteFits)
+                    {
+                        report.Append("both candidates outside flash; range withheld");
+                        continue;
+                    }
+                    report.Append("length 0x"+entry.Length.ToString("X")+"; relative: "+
+                        Candidate(relativeStart,entry.Length,baseOffset,End,capacity)+"; absolute: "+
+                        Candidate(entry.DeclaredOffset,entry.Length,baseOffset,End,capacity));
+                }
+                report.AppendLine();
+                report.Append("A fitting range does not establish the addressing mode, whether an entry describes stored data, or which bytes an updater preserves.");
+                return report.ToString();
+            }
             internal string Stage()
             {
                 if(!Complete)return Validated+" valid header(s); "+Failure;
@@ -244,12 +292,17 @@ namespace G7ProXboxWireless
                 bool relativeFits=Fits(absolute,len,image.Length);
                 if(!relativeFits && result.RelativeBad==0)result.RelativeBad=i+1;
                 if(!Fits(rel,len,image.Length) && result.AbsoluteBad==0)result.AbsoluteBad=i+1;
-                // Do not print raw CRC values, arbitrary names, data bytes, or
-                // offsets belonging to unrecognized entries.
+                // Only keep known names, bounded structural range information,
+                // and the public reserved/terminal classification for comparison.
+                // Never report raw CRCs, arbitrary names, flags, or payload bytes.
                 string name=Bytes.Text(Bytes.Part(h,16,16));
+                var geometry=new EntryGeometry { Number=i+1,DeclaredOffset=rel,Length=len,
+                    Reserved=(h[12]&0x10)!=0,Terminal=Bytes.U16(h,14)!=0 };
+                result.Entries.Add(geometry);
                 for(int n=0;n<Names.Length;n++)
                 {
                     if(!String.Equals(name,Names[n],StringComparison.OrdinalIgnoreCase))continue;
+                    geometry.KnownName=Names[n];
                     if(result.Ranges[n]!=null)result.Duplicate[n]=true;
                     if(len==0 || !relativeFits)
                     {
@@ -298,6 +351,7 @@ namespace G7ProXboxWireless
                     report.Append(plain.Metadata());
                 }
             }
+            if(documented.Complete)report.Append(documented.CompareGeometry(identity.Base,image.Length));
             report.AppendLine();
             report.Append("Root metadata does not identify nested regions or prove safe conversion or retention of pairing/settings.");
             return report.ToString();

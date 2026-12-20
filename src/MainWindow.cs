@@ -16,8 +16,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("G7 Pro Xbox Wireless")]
 [assembly: AssemblyDescription("Independent community firmware conversion assistant for supported GameSir G7 Pro receivers")]
-[assembly: AssemblyVersion("0.1.3.2")]
-[assembly: AssemblyFileVersion("0.1.3.2")]
+[assembly: AssemblyVersion("0.1.3.3")]
+[assembly: AssemblyFileVersion("0.1.3.3")]
 
 namespace G7ProXboxWireless
 {
@@ -201,7 +201,7 @@ namespace G7ProXboxWireless
                 var verified=await Task.Run(()=>BackupRecord.Load(backupManifest));
                 Bytes.Require(verified.Sha256==backup.Sha256 && verified.DiskPnpId==backup.DiskPnpId && verified.UsbId==backup.UsbId,"Saved backup identity changed.");
                 Clipboard.SetText(verified.CompatibilityReport());
-                Status("Compatibility report copied","Clipboard contains only receiver product/version (recognized values), fixed flash/header layout, root-region diagnostics and candidate offsets/lengths (when available), and verification status. Review it before sharing. No upload was performed.",false);
+                Status("Compatibility report copied","Clipboard contains only receiver product/version (recognized values), fixed flash/header layout, root-region diagnostics and bounded relative/absolute candidate ranges (when available; unknown names redacted), and verification status. Review it before sharing. No upload was performed.",false);
             }
             catch(Exception e) { Status("Could not copy report",e.Message,true); }
             finally { Busy(false); }

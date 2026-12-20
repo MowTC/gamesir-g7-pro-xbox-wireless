@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3-test.3 — receiver address comparison
+
+- Jared's test.2 report confirms five CRC-valid root entries and termination on a real 1.53 backup; only the last entry fails relative bounds, while absolute bounds fit.
+- Show unconfirmed relative/absolute range candidates for recognized, terminal, and range-failing entries only after the full documented root table validates. Redact unknown names, withhold unbounded values, and flag root-header overlap and reserved-tail intersection.
+- Keep diagnostic output independent from the 1.46/1.47-only conversion authorization. This does not validate 1.52/1.53 conversion.
+
 ## 0.1.3-test.2 — diagnostic follow-up
 
 - Based on Jared's verified 1.53 backup report, distinguish first-entry blank/CRC failure, bounds failure and missing termination; include only the entry index and fixed header address, not CRC values or contents.
