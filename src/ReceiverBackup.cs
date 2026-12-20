@@ -149,7 +149,213 @@ namespace G7ProXboxWireless
             }
             throw new InvalidDataException("Flash header CRC is invalid or the firmware layout is unsupported.");
         }
-        internal void RequireStock() { Bytes.Require(Base==0x1000 && Product=="JS_3103_DG" && (Version=="1.46" || Version=="1.47"),"This release supports standard JS_3103_DG firmware 1.46 or 1.47 only. Your image is backed up, but conversion is blocked."); }
+        internal bool CanConvert { get { return Base==0x1000 && Product=="JS_3103_DG" && (Version=="1.46" || Version=="1.47"); } }
+        internal void RequireStock() { Bytes.Require(CanConvert,"This release supports standard JS_3103_DG firmware 1.46 or 1.47 only. Your image is backed up, but conversion is blocked."); }
+        // Only fixed geometry and recognized product/version metadata leave the local backup.
+        // Never include the manifest, raw bytes, hashes, USB IDs, paths, or credentials.
+        internal string CompatibilityReport()
+        {
+            string product = Product=="JS_3103_DG" ? "JS_3103_DG" : Product=="JS_3103_U_DG" ? "JS_3103_U_DG" : "unrecognized (redacted)";
+            string version = Version!=null && Version.Length==4 && Version[0]>='0' && Version[0]<='9' &&
+                Version[1]=='.' && Version[2]>='0' && Version[2]<='9' && Version[3]>='0' && Version[3]<='9' ? Version : "unrecognized (redacted)";
+            return "G7 Pro receiver compatibility report (v0.1.3-test.3, read-only)"+Environment.NewLine+
+                "Product: "+product+Environment.NewLine+
+                "Firmware: "+version+Environment.NewLine+
+                "Header offset: 0x"+Base.ToString("X")+Environment.NewLine+
+                "Flash image: 512 KiB; header CRC valid; flash limit 0x7FF00; filesystem 2; alignment 1"+Environment.NewLine+
+                "Backup: two matching complete images; saved SHA-256 verified locally"+Environment.NewLine+
+                "Conversion: "+(CanConvert?"allowlisted (other launch checks still required)":"blocked — unvalidated configuration")+Environment.NewLine+
+                "Restoration: not tested; no recovery guarantee"+Environment.NewLine+
+                "No flash writes performed by report generation.";
+        }
+    }
+
+    // Metadata-only reader for the top-level JLFS entries described in jl-misctools
+    // firmware/fwunpack_newfw.py (MIT). No payload decoding or extraction.
+    internal static class FlashLayoutDiagnostic
+    {
+        private static readonly string[] Names={"uboot.boot","app_dir_head","VM","BTIF"};
+        private const int MaxEntries=128;
+        private sealed class EntryGeometry
+        {
+            internal int Number;
+            internal uint DeclaredOffset,Length;
+            internal string KnownName;
+            internal bool Reserved,Terminal;
+        }
+        private sealed class ProbeResult
+        {
+            internal bool Complete;
+            internal int Validated, RelativeBad, AbsoluteBad, End;
+            internal string Failure;
+            internal readonly string[] Ranges=new string[Names.Length];
+            internal readonly bool[] Duplicate=new bool[Names.Length];
+            internal readonly uint[] Offsets=new uint[Names.Length];
+            internal readonly List<EntryGeometry> Entries=new List<EntryGeometry>();
+            private static string Candidate(ulong start,uint length,int baseOffset,int tableEnd,int capacity)
+            {
+                if(!Fits(start,length,capacity))return "outside flash";
+                if(length==0)return "empty range";
+                ulong end=start+length;
+                string value="0x"+start.ToString("X")+"..0x"+end.ToString("X");
+                if(start<(ulong)tableEnd && end>(ulong)baseOffset)value+=" [intersects root header/table]";
+                if(end>0x7ff00)value+=" [extends into reserved tail]";
+                return value;
+            }
+            internal string CompareGeometry(int baseOffset,int capacity)
+            {
+                // Only a fully CRC-checked, terminated table can yield this
+                // structural report. Keep unknown names redacted. Show bounded
+                // geometry of named, range-failing, and terminal entries only.
+                if(!Complete)return "";
+                var report=new StringBuilder();
+                report.AppendLine();
+                report.Append("Root address comparison (candidates only; end exclusive; physical flash 0x80000, header limit 0x7FF00):");
+                foreach(var entry in Entries)
+                {
+                    ulong relativeStart=(ulong)baseOffset+entry.DeclaredOffset;
+                    bool relativeFits=Fits(relativeStart,entry.Length,capacity);
+                    bool absoluteFits=Fits(entry.DeclaredOffset,entry.Length,capacity);
+                    if(entry.KnownName==null && !entry.Terminal && relativeFits && absoluteFits)continue;
+                    report.AppendLine();
+                    report.Append("Entry "+entry.Number+" ("+(entry.KnownName??"name redacted")+"; reserved marker "+(entry.Reserved?"set":"clear")+(entry.Terminal?"; terminal":"")+"): ");
+                    if(!relativeFits && !absoluteFits)
+                    {
+                        report.Append("both candidates outside flash; range withheld");
+                        continue;
+                    }
+                    report.Append("length 0x"+entry.Length.ToString("X")+"; relative: "+
+                        Candidate(relativeStart,entry.Length,baseOffset,End,capacity)+"; absolute: "+
+                        Candidate(entry.DeclaredOffset,entry.Length,baseOffset,End,capacity));
+                }
+                report.AppendLine();
+                report.Append("A fitting range does not establish the addressing mode, whether an entry describes stored data, or which bytes an updater preserves.");
+                return report.ToString();
+            }
+            internal string Stage()
+            {
+                if(!Complete)return Validated+" valid header(s); "+Failure;
+                return Validated+" CRC-valid header(s); terminated; "+
+                    (RelativeBad==0?"all relative ranges fit":"first relative range outside flash: entry "+RelativeBad)+
+                    "; "+(AbsoluteBad==0?"absolute-offset hypothesis also fits (not proof of addressing mode)":"first absolute range outside flash: entry "+AbsoluteBad)+".";
+            }
+            internal bool HasBootOrDirectory { get { return Ranges[0]!=null || Ranges[1]!=null; } }
+            internal string Metadata()
+            {
+                var report=new StringBuilder();
+                for(int n=0;n<Names.Length;n++)
+                {
+                    report.AppendLine();
+                    report.Append(Names[n]+": ");
+                    if(Ranges[n]==null)report.Append("not found at root");
+                    else if(Duplicate[n] || Offsets[n]<(uint)End)report.Append("ambiguous or invalid range");
+                    else report.Append(Ranges[n]);
+                }
+                return report.ToString();
+            }
+        }
+        private static bool Fits(ulong offset,uint length,int capacity)
+        {
+            return offset<=(ulong)capacity && (ulong)length<=(ulong)capacity-offset;
+        }
+        private static string Location(int index,int at)
+        {
+            return "entry "+(index+1)+" at 0x"+at.ToString("X");
+        }
+        private static ProbeResult Probe(byte[] image,FirmwareIdentity identity,bool scrambled)
+        {
+            var result=new ProbeResult();
+            // Inspect only the documented fixed starting point, using either the
+            // public standard header format or an unmodified (plaintext) header.
+            // Never search for or derive any device-specific key.
+            for(int i=0;i<MaxEntries;i++)
+            {
+                int at=identity.Base+32+i*32;
+                byte[] h=Bytes.Part(image,at,32);
+                if(h.All(b=>b==0xff) || h.All(b=>b==0))
+                {
+                    result.Failure=Location(i,at)+" is a uniform blank block.";return result;
+                }
+                if(scrambled)
+                {
+                    ushort key=65535;
+                    for(int n=0;n<h.Length;n++) {h[n]^=(byte)key;key=(ushort)((key<<1)^((key&0x8000)!=0?0x1021:0));}
+                }
+                ushort crc=Bytes.U16(h,0);
+                if(crc==0 || crc!=Bytes.Crc16(Bytes.Part(h,2,30)))
+                {
+                    result.Failure=Location(i,at)+(crc==0?" has a zero CRC (not accepted).":" failed header CRC.");return result;
+                }
+                result.Validated++;
+                uint rel=Bytes.U32(h,4),len=Bytes.U32(h,8);
+                ulong absolute=(ulong)identity.Base+rel;
+                bool relativeFits=Fits(absolute,len,image.Length);
+                if(!relativeFits && result.RelativeBad==0)result.RelativeBad=i+1;
+                if(!Fits(rel,len,image.Length) && result.AbsoluteBad==0)result.AbsoluteBad=i+1;
+                // Only keep known names, bounded structural range information,
+                // and the public reserved/terminal classification for comparison.
+                // Never report raw CRCs, arbitrary names, flags, or payload bytes.
+                string name=Bytes.Text(Bytes.Part(h,16,16));
+                var geometry=new EntryGeometry { Number=i+1,DeclaredOffset=rel,Length=len,
+                    Reserved=(h[12]&0x10)!=0,Terminal=Bytes.U16(h,14)!=0 };
+                result.Entries.Add(geometry);
+                for(int n=0;n<Names.Length;n++)
+                {
+                    if(!String.Equals(name,Names[n],StringComparison.OrdinalIgnoreCase))continue;
+                    geometry.KnownName=Names[n];
+                    if(result.Ranges[n]!=null)result.Duplicate[n]=true;
+                    if(len==0 || !relativeFits)
+                    {
+                        result.Ranges[n]="invalid range";result.Duplicate[n]=true;
+                    }
+                    else
+                    {
+                        result.Offsets[n]=(uint)absolute;
+                        result.Ranges[n]="offset 0x"+absolute.ToString("X")+", length 0x"+len.ToString("X");
+                    }
+                }
+                if(Bytes.U16(h,14)!=0)
+                {
+                    result.Complete=true;result.End=at+32;return result;
+                }
+            }
+            result.Failure="no terminating entry within "+MaxEntries+" headers.";
+            return result;
+        }
+        internal static string Summarize(byte[] image,FirmwareIdentity identity)
+        {
+            if(image==null || image.Length!=0x80000 || identity==null ||
+                identity.Base!=0x1000 || identity.Product!="JS_3103_DG")
+                return "Root file table: unavailable (unsupported diagnostic input).";
+
+            var documented=Probe(image,identity,true);
+            var report=new StringBuilder();
+            if(documented.Complete && documented.RelativeBad==0)
+            {
+                report.Append("Root file table: CRC-checked, bounded, terminated; top-level metadata only.");
+                report.AppendLine();report.Append("Documented fixed-format probe: "+documented.Stage());
+                report.Append(documented.Metadata());
+            }
+            else
+            {
+                report.Append("Root file table: unavailable under documented format.");
+                report.AppendLine();report.Append("Documented fixed-format probe: "+documented.Stage());
+                var plain=Probe(image,identity,false);
+                report.AppendLine();report.Append("Plaintext hypothesis: "+plain.Stage());
+                // Require multiple CRC-valid entries and a recognized structural
+                // name before showing candidate metadata. Never treat this as
+                // hardware-validated or a reason to unlock conversion.
+                if(plain.Complete && plain.RelativeBad==0 && plain.Validated>=2 && plain.HasBootOrDirectory)
+                {
+                    report.AppendLine();report.Append("Plaintext candidate metadata (unconfirmed format):");
+                    report.Append(plain.Metadata());
+                }
+            }
+            if(documented.Complete)report.Append(documented.CompareGeometry(identity.Base,image.Length));
+            report.AppendLine();
+            report.Append("Root metadata does not identify nested regions or prove safe conversion or retention of pairing/settings.");
+            return report.ToString();
+        }
     }
 
     [DataContract] internal sealed class BackupRecord
@@ -160,13 +366,19 @@ namespace G7ProXboxWireless
         [DataMember] public string Pass1="flash-pass-1.bin",Pass2="flash-pass-2.bin";
         [DataMember] public bool TwoPassMatch;
         [DataMember] public string Scope="Entire addressable SPI NOR including 0x7ff00 reserved tail; excludes OTP/eFuses and other chips. Restoration not tested or included.";
+        // Derived exclusively from the verified image, never trusted from serialized metadata.
+        internal FirmwareIdentity Identity { get; private set; }
+        private string layoutReport;
+        internal bool CanConvert { get { return Identity!=null && Identity.CanConvert; } }
+        internal void RequireConversion() { Bytes.Require(Identity!=null,"Backup has not been verified."); Identity.RequireStock(); }
+        internal string CompatibilityReport() { Bytes.Require(Identity!=null,"Backup has not been verified."); return Identity.CompatibilityReport()+Environment.NewLine+layoutReport; }
         internal static BackupRecord Load(string manifest)
         {
             BackupRecord r; using(var s=File.OpenRead(manifest)) { Bytes.Require(s.Length<16384,"Invalid backup manifest size."); r=(BackupRecord)new DataContractJsonSerializer(typeof(BackupRecord)).ReadObject(s); }
-            Bytes.Require(r.Schema=="g7pro-xbox-backup-v1" && r.TwoPassMatch && r.Capacity==0x80000 && r.Pass1=="flash-pass-1.bin" && r.Pass2=="flash-pass-2.bin","Backup manifest is incomplete or unsupported.");
+            Bytes.Require(r!=null && r.Schema=="g7pro-xbox-backup-v1" && r.TwoPassMatch && r.Capacity==0x80000 && r.Pass1=="flash-pass-1.bin" && r.Pass2=="flash-pass-2.bin","Backup manifest is incomplete or unsupported.");
             string folder=Path.GetDirectoryName(Path.GetFullPath(manifest)); byte[] a=ReadImage(Path.Combine(folder,r.Pass1)),b=ReadImage(Path.Combine(folder,r.Pass2));
             Bytes.Require(a.SequenceEqual(b) && Bytes.Hash(a)==r.Sha256,"Backup copies differ or fail their SHA-256 check.");
-            var id=FirmwareIdentity.Parse(a); Bytes.Require(id.Product==r.Product && id.Version==r.Version,"Manifest identity differs from its flash data."); id.RequireStock();
+            var id=FirmwareIdentity.Parse(a); Bytes.Require(id.Product==r.Product && id.Version==r.Version,"Manifest identity differs from its flash data."); r.Identity=id;r.layoutReport=FlashLayoutDiagnostic.Summarize(a,id);
             Bytes.Require(!String.IsNullOrEmpty(r.DiskPnpId) && !String.IsNullOrEmpty(r.UsbId),"Backup receiver identity missing."); return r;
         }
         private static byte[] ReadImage(string path) { Bytes.Require(new FileInfo(path).Length==0x80000,"Backup image size is incorrect."); return File.ReadAllBytes(path); }

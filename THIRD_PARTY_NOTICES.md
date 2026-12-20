@@ -1,6 +1,6 @@
 # Third-party notices
 
-Our C# USB protocol implementation and JieLi ENC header decoder draw on the work of Andrey Grigoryev (kagaimiq), specifically jl-uboot-tool and jl-misctools. Their MIT license is reproduced below. The backup reader is downloaded separately from a pinned jl-uboot-tool commit and checked by SHA-256; it is not bundled in our release.
+Our C# USB protocol implementation and JieLi ENC header decoder and bounded JLFS root-metadata reader draw on the work of Andrey Grigoryev (kagaimiq), specifically jl-uboot-tool and jl-misctools. Their MIT license is reproduced below. The backup reader is downloaded separately from a pinned jl-uboot-tool commit and checked by SHA-256; it is not bundled in our release.
 
 - https://github.com/kagaimiq/jl-uboot-tool
 - https://github.com/kagaimiq/jl-misctools

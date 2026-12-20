@@ -1,18 +1,14 @@
-## Stock receiver firmware 1.47 support
+# G7 Pro Xbox Wireless v0.1.3-test.3 — Root address comparison
 
-**G7 Pro Xbox Wireless v0.1.2** now accepts standard `JS_3103_DG` receivers on stock firmware **1.46 or 1.47** for conversion using the same pinned official Wuchang dongle **5.12** package.
+Thanks to [jared-eng-ph](https://github.com/jared-eng-ph) for the [test.2 hardware-backup report](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/issues/3#issuecomment-7888741235). On 1.53, all five documented root-entry headers passed CRC and the table terminated. Only entry 5 failed relative bounds; absolute bounds fit. The plaintext hypothesis did not pass CRC.
 
-Thank you to **[@baptisteba](https://github.com/baptisteba)** for testing and documenting a successful **1.47 → 5.12** conversion on **Xbox Series X** in [issue #1](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/issues/1). Their unchanged standard controller reconnected without re-pairing, and they report wireless operation after power-cycling both the controller and console. Their test used v0.1.1 built from source with only the stock-version allowlist extended to include 1.47. The original project hardware test covered 1.46 on Xbox Series S. The maintainer has not independently repeated the 1.47 hardware test.
+**This does not establish the address convention or compatibility with Wuchang 5.12.** The new diagnostic does not enable flashing of 1.52/1.53. Restoration remains untested; previously supported 1.46/1.47 are unchanged.
 
-### Changes
+- Compare candidate relative and absolute physical ranges for recognized, terminal, or range-failing entries after the full documented root table verifies.
+- Redact unknown names and raw flags; report only public reserved-marker classification. Suppress numerical geometry when neither interpretation fits. Label overlap with root metadata or the reserved flash tail.
+- Preserve all existing backup, vendor package, replug and conversion eligibility checks.
+- Add offline synthetic regressions matching the *shape* of Jared's reported result, not his private dump. No hardware writes performed in tests.
 
-- Add **1.47** to the explicit stock-version allowlist. Untested versions, including **1.53**, remain blocked.
-- Retain the existing product, flash-layout, JEDEC, exact official-package hash, two-pass backup, and observed-replug checks.
-- Add regression checks for 1.47 acceptance, 1.53 rejection, wrong-product rejection on 1.47, and loading a verified 1.47 backup.
-- Update the app's compatibility notice and documentation with credit for the community hardware report.
+**Testing:** Extract the Windows x64 ZIP and select **Load verified backup…** with your existing manifest, then **Copy compatibility report**. Share just the redacted text in [issue #3](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/issues/3) or [issue #2](https://github.com/MowTC/gamesir-g7-pro-xbox-wireless/issues/2). A comparison report from an existing 1.46/1.47 stock backup would be especially useful. No new capture or vendor updater is required if a backup exists.
 
-**Validation:** 44 offline checks, plus three optional integration checks against the real official updater. No hardware is flashed by these tests.
-
-Download **G7ProXboxWireless-0.1.2-win-x64.zip**, extract it, and follow the included README. Requires Windows 10/11 x64 and .NET Framework 4.8; backup requires administrator access. The executable is unsigned. Source and SHA-256 checksums are also attached.
-
-This remains a **community preview**. Other receiver versions, audio features, and long-term compatibility are unverified. Firmware conversion can make a receiver unusable. Backups exclude OTP/eFuses; restoration remains untested and is not included. Users supply GameSir's original updater locally; no vendor firmware or private device dumps are bundled.
+Please do not share firmware dumps, manifests, device identifiers, hashes, credentials, keys, raw header values or private logs. Nothing is uploaded automatically. Windows 10/11 x64 and .NET Framework 4.8; unsigned executable. Source and checksums attached; older release assets are unchanged.

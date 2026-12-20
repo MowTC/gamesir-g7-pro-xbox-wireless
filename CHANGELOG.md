@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.3-test.3 — receiver address comparison
+
+- Jared's test.2 report confirms five CRC-valid root entries and termination on a real 1.53 backup; only the last entry fails relative bounds, while absolute bounds fit.
+- Show unconfirmed relative/absolute range candidates for recognized, terminal, and range-failing entries only after the full documented root table validates. Redact unknown names, withhold unbounded values, and flag root-header overlap and reserved-tail intersection.
+- Keep diagnostic output independent from the 1.46/1.47-only conversion authorization. This does not validate 1.52/1.53 conversion.
+
+## 0.1.3-test.2 — diagnostic follow-up
+
+- Based on Jared's verified 1.53 backup report, distinguish first-entry blank/CRC failure, bounds failure and missing termination; include only the entry index and fixed header address, not CRC values or contents.
+- Check the documented fixed header format and an explicitly unconfirmed plaintext hypothesis only at the fixed table start. Test absolute versus relative range validity without asserting an alternate addressing mode.
+- Retain the original conversion allowlist and no restore operation; no hardware compatibility claim follows from the new diagnostics.
+
+## 0.1.3-test.1 — receiver compatibility diagnostics prerelease
+
+- Verify and reopen matching backups from header-compatible receivers independently of conversion eligibility, including 1.53 (issue #3) and 1.52 (issue #2).
+- Add a manually copied, sanitized compatibility report. Inspect only recognized top-level JLFS metadata when the bounded table verifies; never decode or export contents. No automatic uploads or raw dump data.
+- Retain the existing 1.46/1.47 allowlist at the UI and final launch checks; no new firmware writes or restoration support.
+- Expand offline regression checks for unsupported versions, wrong product/header offset, integrity failures, and report redaction.
+
 ## 0.1.2 — community preview — 2026-11-24
 
 - Accept standard `JS_3103_DG` receiver firmware **1.47**, alongside **1.46**. Other stock versions remain blocked.

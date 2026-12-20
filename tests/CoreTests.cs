@@ -27,6 +27,14 @@ internal static class CoreTests
         for(int i=16;i<32;i++)raw[i]=255;Buffer.BlockCopy(Encoding.ASCII.GetBytes(product),0,raw,16,product.Length);
         h=Enc(raw);Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));raw=Enc(h);Buffer.BlockCopy(raw,0,image,0x1000,32);return image;
     }
+    private static void RootEntry(byte[] image,int index,string name,uint absolute,uint size,bool last,byte flags=0)
+    {
+        var h=new byte[32];Bytes.Put32(h,4,absolute-0x1000);Bytes.Put32(h,8,size);
+        h[12]=flags;if(last)Bytes.Put16(h,14,1);
+        Buffer.BlockCopy(Encoding.ASCII.GetBytes(name),0,h,16,name.Length);
+        Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));
+        Buffer.BlockCopy(Enc(h),0,image,0x1020+32*index,32);
+    }
     private static int Main(string[] args)
     {
         string temp=Path.Combine(Path.GetTempPath(),"G7ProXboxWireless-tests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);
@@ -67,6 +75,118 @@ internal static class CoreTests
             File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),image147);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),image147);
             var backup147=new BackupRecord { CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic-disk",UsbId="synthetic-usb",Sha256=Bytes.Hash(image147),Product="JS_3103_DG",Version="1.47",TwoPassMatch=true };
             string manifest147=Path.Combine(temp,"manifest-147.json");backup147.Save(manifest147);Check(BackupRecord.Load(manifest147).Version=="1.47","Resume a verified two-pass firmware 1.47 backup");
+            BackupRecord.Load(manifest147).RequireConversion();Check(true,"Allow conversion for verified 1.47 backup");
+            foreach(string version in new[]{"1.52","1.53"})
+            {
+                var newer=Image("JS_3103_DG",version);
+                File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),newer);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),newer);
+                var recordNew=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="PRIVATE-DISK",UsbId="PRIVATE-USB",Sha256=Bytes.Hash(newer),Product="JS_3103_DG",Version=version,TwoPassMatch=true};
+                string pathNew=Path.Combine(temp,"manifest-"+version+".json");recordNew.Save(pathNew);
+                var verified=BackupRecord.Load(pathNew);
+                Check(verified.Version==version && !verified.CanConvert,"Verify and resume unsupported "+version+" backup without enabling conversion");
+                Reject(()=>verified.RequireConversion(),"Final conversion guard rejects "+version);
+                string report=verified.CompatibilityReport();
+                Check(report.Contains("Firmware: "+version) && report.Contains("Conversion: blocked") && report.Contains("Header offset: 0x1000"),"Report shows verified "+version+" identity and blocked status");
+                Check(!report.Contains("PRIVATE-DISK") && !report.Contains("PRIVATE-USB") && !report.Contains(recordNew.Sha256) && !report.Contains(temp) && !report.Contains(recordNew.CreatedUtc),"Report excludes per-device IDs, dump hash, local path and timestamp");
+                byte[] changed=(byte[])newer.Clone();changed[0x5000]^=1;
+                File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),changed);
+                Reject(()=>BackupRecord.Load(pathNew),"Reject corrupted "+version+" backup even in diagnostics mode");
+                File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),changed);
+                Reject(()=>BackupRecord.Load(pathNew),"Reject matching but hash-altered "+version+" backup");
+            }
+            var mislabeled=Image("JS_3103_DG","1.53");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),mislabeled);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),mislabeled);
+            var tampered=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(mislabeled),Product="JS_3103_DG",Version="1.47",TwoPassMatch=true};
+            string tamperedPath=Path.Combine(temp,"manifest-tampered.json");tampered.Save(tamperedPath);
+            Reject(()=>BackupRecord.Load(tamperedPath),"Manifest cannot relabel 1.53 as 1.47");
+            var strange=Image("JS_3103_DG","ABCD");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),strange);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),strange);
+            var strangeRecord=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(strange),Product="JS_3103_DG",Version="ABCD",TwoPassMatch=true};
+            string strangePath=Path.Combine(temp,"manifest-strange.json");strangeRecord.Save(strangePath);
+            var verifiedStrange=BackupRecord.Load(strangePath);
+            Check(!verifiedStrange.CompatibilityReport().Contains("ABCD") && !verifiedStrange.CanConvert,"Unrecognized version text is redacted and blocked");
+            var wrongProduct=Image("PRIVATE-PRODUCT","1.47");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),wrongProduct);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),wrongProduct);
+            var other=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(wrongProduct),Product="PRIVATE-PRODUCT",Version="1.47",TwoPassMatch=true};
+            string otherPath=Path.Combine(temp,"manifest-other.json");other.Save(otherPath);
+            var verifiedOther=BackupRecord.Load(otherPath);
+            Reject(()=>verifiedOther.RequireConversion(),"Valid backup cannot bypass product check");
+            Check(!verifiedOther.CompatibilityReport().Contains("PRIVATE-PRODUCT"),"Unrecognized product metadata is redacted");
+            var misplaced=Image("JS_3103_DG","1.47");Buffer.BlockCopy(misplaced,0x1000,misplaced,0,32);for(int i=0x1000;i<0x1020;i++)misplaced[i]=255;
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),misplaced);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),misplaced);
+            var offsetRecord=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(misplaced),Product="JS_3103_DG",Version="1.47",TwoPassMatch=true};
+            string offsetPath=Path.Combine(temp,"manifest-offset.json");offsetRecord.Save(offsetPath);
+            var verifiedOffset=BackupRecord.Load(offsetPath);
+            Reject(()=>verifiedOffset.RequireConversion(),"Valid backup cannot bypass required header offset");
+            Check(verifiedOffset.CompatibilityReport().Contains("Header offset: 0x0"),"Report reflects actual verified header offset");
+            Reject(()=>new BackupRecord().RequireConversion(),"Unverified record cannot authorize conversion");
+            Reject(()=>new BackupRecord().CompatibilityReport(),"Unverified record cannot produce a report");
+            // Synthetic fixtures describe root headers only; these are not hardware dumps.
+            var layout=Image("JS_3103_DG","1.53");
+            RootEntry(layout,0,"uboot.boot",0x2000,0x2000,false);
+            RootEntry(layout,1,"app_dir_head",0x4000,0x70000,false);
+            RootEntry(layout,2,"VM",0x7cf00,0x2000,false);
+            RootEntry(layout,3,"BTIF",0x7ef00,0x100,false);
+            RootEntry(layout,4,"PRIVATE_NAME",0x7f000,0x100,true);
+            string summary=FlashLayoutDiagnostic.Summarize(layout,FirmwareIdentity.Parse(layout));
+            Check(summary.Contains("CRC-checked") && summary.Contains("VM: offset 0x7CF00, length 0x2000") && summary.Contains("BTIF: offset 0x7EF00, length 0x100"),"Report conditional VM/BTIF ranges from verified synthetic root");
+            Check(summary.Contains("uboot.boot: offset 0x2000") && summary.Contains("app_dir_head: offset 0x4000") && !summary.Contains("PRIVATE_NAME"),"Report only allowlisted structural names");
+            File.WriteAllBytes(Path.Combine(temp,"flash-pass-1.bin"),layout);File.WriteAllBytes(Path.Combine(temp,"flash-pass-2.bin"),layout);
+            var layoutRecord=new BackupRecord {CreatedUtc=DateTime.UtcNow.ToString("O"),DiskPnpId="synthetic",UsbId="synthetic",Sha256=Bytes.Hash(layout),Product="JS_3103_DG",Version="1.53",TwoPassMatch=true};
+            string layoutPath=Path.Combine(temp,"manifest-layout.json");layoutRecord.Save(layoutPath);
+            var layoutVerified=BackupRecord.Load(layoutPath);
+            Check(layoutVerified.CompatibilityReport().Contains("VM: offset 0x7CF00") && !layoutVerified.CanConvert,"Layout report is integrated without enabling unsupported conversion");
+            var badTable=(byte[])layout.Clone();badTable[0x1020+4*32]^=1;
+            Check(FlashLayoutDiagnostic.Summarize(badTable,FirmwareIdentity.Parse(badTable)).Contains("unavailable"),"Invalid trailing entry CRC withholds partial layout");
+            var badRange=(byte[])layout.Clone();RootEntry(badRange,4,"OTHER",0x7f000,0xffffffff,true);
+            Check(FlashLayoutDiagnostic.Summarize(badRange,FirmwareIdentity.Parse(badRange)).Contains("unavailable"),"Reject overflowing root range");
+            var duplicate=(byte[])layout.Clone();RootEntry(duplicate,4,"VM",0x7df00,0x1000,true);
+            Check(FlashLayoutDiagnostic.Summarize(duplicate,FirmwareIdentity.Parse(duplicate)).Contains("VM: ambiguous"),"Duplicate named regions are not asserted");
+            var overlap=(byte[])layout.Clone();RootEntry(overlap,2,"VM",0x1020,0x100,false);
+            Check(FlashLayoutDiagnostic.Summarize(overlap,FirmwareIdentity.Parse(overlap)).Contains("VM: ambiguous"),"A region overlapping the table is not asserted");
+            var noRegions=Image("JS_3103_DG","1.53");RootEntry(noRegions,0,"UNKNOWN",0x2000,0x100,true);
+            Check(FlashLayoutDiagnostic.Summarize(noRegions,FirmwareIdentity.Parse(noRegions)).Contains("VM: not found at root"),"Absent root entry is not treated as absence from flash");
+            var unterminated=Image("JS_3103_DG","1.53");for(int i=0;i<128;i++)RootEntry(unterminated,i,"OTHER",0x4000,0x100,false);
+            Check(FlashLayoutDiagnostic.Summarize(unterminated,FirmwareIdentity.Parse(unterminated)).Contains("unavailable"),"Bounded reader rejects unterminated root table");
+            Check(FlashLayoutDiagnostic.Summarize(Image("JS_3103_DG","1.53"),FirmwareIdentity.Parse(Image("JS_3103_DG","1.53"))).Contains("unavailable"),"Missing root table remains a diagnostic limitation");
+            // Follow-up diagnostics distinguish parser failure stages without revealing bytes.
+            string failedCrc=FlashLayoutDiagnostic.Summarize(badTable,FirmwareIdentity.Parse(badTable));
+            Check(failedCrc.Contains("4 valid header(s); entry 5 at 0x10A0 failed header CRC") && !failedCrc.Contains("VM: offset"),"Identify first CRC failure and withhold partial region metadata");
+            string failedBounds=FlashLayoutDiagnostic.Summarize(badRange,FirmwareIdentity.Parse(badRange));
+            Check(failedBounds.Contains("5 CRC-valid header(s); terminated") && failedBounds.Contains("first relative range outside flash: entry 5") && failedBounds.Contains("first absolute range outside flash: entry 5"),"Distinguish range failure from CRC failure");
+            var absoluteCandidate=(byte[])layout.Clone();RootEntry(absoluteCandidate,4,"OTHER",0x80f00,0x100,true);
+            string hypothesis=FlashLayoutDiagnostic.Summarize(absoluteCandidate,FirmwareIdentity.Parse(absoluteCandidate));
+            Check(hypothesis.Contains("first relative range outside flash: entry 5") && hypothesis.Contains("absolute-offset hypothesis also fits") && !hypothesis.Contains("VM: offset"),"Report an unconfirmed absolute-offset hypothesis without asserting regions");
+            string absent=FlashLayoutDiagnostic.Summarize(Image("JS_3103_DG","1.53"),FirmwareIdentity.Parse(Image("JS_3103_DG","1.53")));
+            Check(absent.Contains("entry 1 at 0x1020 is a uniform blank block"),"Distinguish a blank first entry from CRC corruption");
+            string noEnd=FlashLayoutDiagnostic.Summarize(unterminated,FirmwareIdentity.Parse(unterminated));
+            Check(noEnd.Contains("128 valid header(s); no terminating entry"),"Identify reached table limit without exposing headers");
+            var plainRoot=(byte[])layout.Clone();for(int i=0;i<5;i++)Buffer.BlockCopy(Enc(Bytes.Part(plainRoot,0x1020+i*32,32)),0,plainRoot,0x1020+i*32,32);
+            string plainReport=FlashLayoutDiagnostic.Summarize(plainRoot,FirmwareIdentity.Parse(plainRoot));
+            Check(plainReport.Contains("Root file table: unavailable under documented format") && plainReport.Contains("Plaintext candidate metadata (unconfirmed format)") && plainReport.Contains("VM: offset 0x7CF00") && !plainReport.Contains("PRIVATE_NAME"),"Fully verified alternate plaintext headers are explicitly labeled unconfirmed");
+            var lonePlain=Image("JS_3103_DG","1.53");RootEntry(lonePlain,0,"VM",0x7cf00,0x2000,true);
+            Buffer.BlockCopy(Enc(Bytes.Part(lonePlain,0x1020,32)),0,lonePlain,0x1020,32);
+            Check(!FlashLayoutDiagnostic.Summarize(lonePlain,FirmwareIdentity.Parse(lonePlain)).Contains("candidate metadata"),"Lone plaintext CRC match cannot assert metadata");
+            var plainDamaged=(byte[])plainRoot.Clone();plainDamaged[0x10a0]^=1;
+            Check(!FlashLayoutDiagnostic.Summarize(plainDamaged,FirmwareIdentity.Parse(plainDamaged)).Contains("candidate metadata"),"Partial plaintext table cannot assert metadata");
+            // Jared's actual test.2 result is a complete table with one failing
+            // relative range; the geometry below is synthetic, not his dump.
+            var terminalTail=(byte[])layout.Clone();RootEntry(terminalTail,4,"PRIVATE_TAIL",0x80f00,0x100,true,0x10);
+            string tail=FlashLayoutDiagnostic.Summarize(terminalTail,FirmwareIdentity.Parse(terminalTail));
+            Check(tail.Contains("Entry 5 (name redacted; reserved marker set; terminal): length 0x100; relative: outside flash; absolute: 0x7FF00..0x80000 [extends into reserved tail]") && !tail.Contains("PRIVATE_TAIL"),"Bounded terminal range is compared without exposing unknown name or claiming addressing mode");
+            Check(tail.Contains("Entry 3 (VM; reserved marker clear): length 0x2000; relative: 0x7CF00..0x7EF00; absolute: 0x7BF00..0x7DF00"),"Recognized regions include both candidate interpretations");
+            Check(tail.Contains("Root address comparison (candidates only") && tail.Contains("A fitting range does not establish the addressing mode"),"Candidate ranges remain explicitly unconfirmed");
+            Check(!failedCrc.Contains("Root address comparison"),"Incomplete invalid table withholds candidate geometry");
+            Check(!noEnd.Contains("Root address comparison"),"Unterminated table withholds candidate geometry");
+            Check(failedBounds.Contains("both candidates outside flash; range withheld") && !failedBounds.Contains("FFFFFFFF"),"Unbounded geometry is withheld rather than exporting arbitrary fields");
+            var hidden=(byte[])layout.Clone();RootEntry(hidden,1,"PRIVATE_MIDDLE",0x4000,0x100,false);
+            string hiddenReport=FlashLayoutDiagnostic.Summarize(hidden,FirmwareIdentity.Parse(hidden));
+            Check(!hiddenReport.Contains("PRIVATE_MIDDLE") && !hiddenReport.Contains("Entry 2 ("),"Unrecognized nonterminal fitting entry is not exported");
+            string tableOverlap=FlashLayoutDiagnostic.Summarize(overlap,FirmwareIdentity.Parse(overlap));
+            Check(tableOverlap.Contains("relative: 0x1020..0x1120 [intersects root header/table]"),"Candidate intersection with the header/table is labeled");
+            var baseline=(byte[])terminalTail.Clone();byte[] stock147=Image("JS_3103_DG","1.47");Buffer.BlockCopy(stock147,0x1000,baseline,0x1000,32);
+            var stockId=FirmwareIdentity.Parse(baseline);
+            Check(stockId.CanConvert && FlashLayoutDiagnostic.Summarize(baseline,stockId).Contains("Entry 5 (name redacted; reserved marker set; terminal)"),"Same comparison is available for known-version baseline without altering allowlist");
             if(args.Length==2)
             {
                 byte[] original=FirmwarePackage.ReadOfficial(args[0]);byte[] built=FirmwarePackage.Build(original);string output=Path.GetFullPath(args[1]);File.WriteAllBytes(output,built);
