@@ -129,6 +129,40 @@ namespace G7ProXboxWireless
             var match = System.Text.RegularExpressions.Regex.Match(text, @"(?ms)^\[" + section + @"\]\s*\r?\n(?:(?!^\[).)*?^" + key + @"\s*=\s*(\w+)");
             return match.Success ? match.Groups[1].Value : "";
         }
+        // Inspect only the exact official input and return its verified UFWs in memory.
+        // No modified updater, extracted files, or hardware operations are produced.
+        internal static byte[][] ReadDiagnosticVariants(byte[] original)
+        {
+            Bytes.Require(original!=null && original.Length==9618768 && Bytes.Hash(original)==OfficialHash,
+                "Only the exact original Wuchang 5.12 updater is accepted.");
+            CheckRecord(Bytes.Part(original,original.Length-32,32),Bytes.Part(original,0,original.Length-32),1);
+            byte[] p=DecodeRecord(Bytes.Part(original,original.Length-64,32));
+            int size=checked((int)Bytes.U32(p,12)),start=original.Length-64-size;
+            Bytes.Require(start==7204363 && Bytes.U16(p,18)==11,"Unexpected updater layout.");
+            byte[] compressed=Bytes.Part(original,start,size);
+            CheckRecord(Bytes.Part(original,original.Length-64,32),compressed,2);
+            byte[] container=Inflate(compressed);
+            Bytes.Require(container.Length==2586624 && Bytes.U32(container,4)==5 && Bytes.U32(container,8)==container.Length &&
+                Bytes.U16(container,0)==Bytes.Crc16(Bytes.Part(container,2,30)) &&
+                Bytes.U16(container,2)==Bytes.Crc16(Bytes.Part(container,32,5*528)),"Invalid official package table.");
+            var variants=new byte[2][];
+            for(int i=0;i<5;i++)
+            {
+                int at=32+i*528;
+                string name=Bytes.Text(Bytes.Part(container,at+16,512));
+                int index=name=="data\\JS_3103_U_DG_V512_Key.ufw"?0:name=="data\\JS_3103_U_DG_V512_No_Key.ufw"?1:-1;
+                if(index<0)continue;
+                Bytes.Require(variants[index]==null,"Duplicate official firmware variant.");
+                int offset=checked((int)Bytes.U32(container,at+4)),length=checked((int)Bytes.U32(container,at+8));
+                Bytes.Require(offset>=4096 && length>0 && offset<=container.Length-length,"Invalid official firmware range.");
+                byte[] data=Bytes.Part(container,offset,length);
+                Bytes.Require((Bytes.U32(container,at)>>16)==Bytes.Crc16(data) && Bytes.Hash(data)==(index==0?KeyHash:NoKeyHash),
+                    "Official firmware variant failed validation.");
+                variants[index]=data;
+            }
+            Bytes.Require(variants.All(v=>v!=null),"Official firmware variants missing.");
+            return variants;
+        }
         internal static byte[] Build(byte[] original)
         {
             Bytes.Require(Bytes.Hash(original) == OfficialHash, "Only the exact original Wuchang dongle 5.12 updater is accepted.");

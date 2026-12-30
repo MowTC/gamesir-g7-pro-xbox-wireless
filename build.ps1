@@ -7,7 +7,7 @@ try {
     $wpf = Join-Path $framework 'WPF'
     if (!(Test-Path $compiler)) { throw 'Build on Windows x64 with .NET Framework 4.8.' }
     New-Item -ItemType Directory -Force bin | Out-Null
-    $core = @('src\FirmwarePackage.cs', 'src\ReceiverBackup.cs')
+    $core = @('src\FirmwarePackage.cs', 'src\ReceiverBackup.cs', 'src\EncodingDiagnostic.cs')
     $refs = @('/r:System.Management.dll', '/r:System.Runtime.Serialization.dll', '/r:System.IO.Compression.dll')
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /out:bin\G7ProXboxWireless.exe /win32manifest:src\app.manifest `
       /resource:src\MainWindow.xaml,MainWindow.xaml "/r:$wpf\PresentationFramework.dll" "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll @refs @core src\MainWindow.cs
@@ -18,10 +18,10 @@ try {
     if ($LASTEXITCODE) { throw 'Tests failed.' }
     if ($Package) {
         New-Item -ItemType Directory -Force dist | Out-Null
-        $release = @('bin\G7ProXboxWireless.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md')
-        Compress-Archive -LiteralPath $release -DestinationPath dist\G7ProXboxWireless-0.1.2-win-x64.zip -Force
+        $release = @('bin\G7ProXboxWireless.exe', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'docs')
+        Compress-Archive -LiteralPath $release -DestinationPath dist\G7ProXboxWireless-0.1.3-test.4-win-x64.zip -Force
         $source = @('src', 'tests', 'docs', '.github', 'build.ps1', 'G7ProXboxWireless.csproj', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', '.gitignore')
-        Compress-Archive -LiteralPath $source -DestinationPath dist\G7ProXboxWireless-0.1.2-source.zip -Force
+        Compress-Archive -LiteralPath $source -DestinationPath dist\G7ProXboxWireless-0.1.3-test.4-source.zip -Force
         Get-FileHash dist\*.zip -Algorithm SHA256 | ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + (Split-Path $_.Path -Leaf) } | Set-Content dist\SHA256SUMS.txt
     }
 } finally { Pop-Location }
