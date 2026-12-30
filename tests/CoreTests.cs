@@ -35,6 +35,52 @@ internal static class CoreTests
         Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));
         Buffer.BlockCopy(Enc(h),0,image,0x1020+32*index,32);
     }
+    // Synthetic headers only; no vendor or device data is used.
+    private static byte[] EncodeFixture(byte[] raw,ushort seed)
+    {
+        var copy=(byte[])raw.Clone();
+        for(int i=0;i<copy.Length;i++) {copy[i]^=(byte)seed;seed=(ushort)((seed<<1)^((seed&0x8000)!=0?0x1021:0));}
+        return copy;
+    }
+    private static void AppEntry(byte[] image,int app,int index,string name,uint offset,uint size,byte flags,bool terminal,ushort seed)
+    {
+        var h=new byte[32];Bytes.Put32(h,4,offset);Bytes.Put32(h,8,size);h[12]=flags;
+        if(terminal)Bytes.Put16(h,14,1);
+        Buffer.BlockCopy(Encoding.ASCII.GetBytes(name),0,h,16,name.Length);
+        Bytes.Put16(h,0,Bytes.Crc16(Bytes.Part(h,2,30)));
+        Buffer.BlockCopy(EncodeFixture(h,(ushort)(seed^(index*8))),0,image,app+32*index,32);
+    }
+    private static byte[] EncodingImage(string product,string version,ushort seed,bool nested)
+    {
+        var image=Image(product,version);int app=0x2b20;
+        RootEntry(image,0,"uboot.boot",0x10c0,0x1954,false);
+        RootEntry(image,1,"app_dir_head",(uint)app,0x1b00,false,0x81);
+        RootEntry(image,2,"SYNTH_TAIL",0x80f00,0x100,true,0x10);
+        int index=0;
+        if(nested)AppEntry(image,app,index++,"app_area_head",0x1000,0x1b00,0x83,true,seed);
+        AppEntry(image,app,index++,"SYNTH_CODE",0x5000,0x1000,0x82,false,seed);
+        AppEntry(image,app,index++,"VM",0x7df00,0x1000,0x10,false,seed);
+        AppEntry(image,app,index++,"BTIF",0x7ef00,0x1000,0x10,false,seed);
+        AppEntry(image,app,index++,"PRCT",0x1000,0x7cf00,0x10,true,seed);
+        return image;
+    }
+    private static byte[] UfwFixture(byte[][] segments)
+    {
+        int count=segments.Length,offset=0x40+count*0x50;
+        var ufw=new byte[offset+segments.Sum(b=>b.Length)];
+        for(int i=0;i<count;i++)
+        {
+            byte[] entry=new byte[0x50],data=segments[i];
+            Bytes.Put16(entry,4,Bytes.Crc16(data));Bytes.Put32(entry,8,(uint)offset);Bytes.Put32(entry,12,(uint)data.Length);
+            byte[] name=Encoding.ASCII.GetBytes("flash"+i+".bin");Buffer.BlockCopy(name,0,entry,64,name.Length);
+            Buffer.BlockCopy(EncodeFixture(entry,65535),0,ufw,0x40+i*0x50,0x50);
+            Buffer.BlockCopy(data,0,ufw,offset,data.Length);offset+=data.Length;
+        }
+        var header=new byte[0x40];Bytes.Put16(header,2,Bytes.Crc16(Bytes.Part(ufw,0x40,count*0x50)));
+        Bytes.Put32(header,4,(uint)ufw.Length);Bytes.Put16(header,8,(ushort)count);
+        Bytes.Put16(header,0,Bytes.Crc16(Bytes.Part(header,2,62)));
+        Buffer.BlockCopy(EncodeFixture(header,65535),0,ufw,0,0x40);return ufw;
+    }
     private static int Main(string[] args)
     {
         string temp=Path.Combine(Path.GetTempPath(),"G7ProXboxWireless-tests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);
@@ -187,6 +233,38 @@ internal static class CoreTests
             var baseline=(byte[])terminalTail.Clone();byte[] stock147=Image("JS_3103_DG","1.47");Buffer.BlockCopy(stock147,0x1000,baseline,0x1000,32);
             var stockId=FirmwareIdentity.Parse(baseline);
             Check(stockId.CanConvert && FlashLayoutDiagnostic.Summarize(baseline,stockId).Contains("Entry 5 (name redacted; reserved marker set; terminal)"),"Same comparison is available for known-version baseline without altering allowlist");
+            // Header encoding comparison is separate from conversion eligibility.
+            // These are deliberately synthetic, non-device encoding parameters.
+            var synthetic=EncodingImage("JS_3103_DG","1.53",0x1234,false);
+            var stockSeed=EncodingDiagnostic.ImageSeed(synthetic,"JS_3103_DG","1.53");
+            Check(stockSeed.HasValue && stockSeed.Value==0x1234,"Unique SFC encoding candidate from CRC-checked terminated application table");
+            Check(!FirmwareIdentity.Parse(synthetic).CanConvert,"Encoding candidate cannot unlock unsupported stock version");
+            var nested=EncodingImage("JS_3103_DG","1.47",0x4321,true);
+            Check(EncodingDiagnostic.ImageSeed(nested,"JS_3103_DG","1.47")==0x4321,"Nested application area header with CRC-checked inner table");
+            var damaged=(byte[])synthetic.Clone();damaged[0x2b20+3*32]^=1;
+            Check(!EncodingDiagnostic.ImageSeed(damaged,"JS_3103_DG","1.53").HasValue,"Damaged application header yields unavailable, not mismatch");
+            var wrongRoot=(byte[])synthetic.Clone();wrongRoot[0x1060]^=1;
+            Check(!EncodingDiagnostic.ImageSeed(wrongRoot,"JS_3103_DG","1.53").HasValue,"Damaged root table cannot supply app directory");
+            var missing=(byte[])synthetic.Clone();AppEntry(missing,0x2b20,3,"OTHER",0x1000,0x7cf00,0x10,true,0x1234);
+            Check(!EncodingDiagnostic.ImageSeed(missing,"JS_3103_DG","1.53").HasValue,"Missing reserved PRCT entry makes encoding result unavailable");
+            var segment=Bytes.Part(EncodingImage("JS_3103_U_DG","5.12",0x1234,false),0,0x5000);
+            var otherSegment=Bytes.Part(EncodingImage("JS_3103_U_DG","5.12",0x4321,true),0,0x5000);
+            var four=UfwFixture(new[]{segment,segment,segment,segment});
+            var alternate=UfwFixture(new[]{otherSegment,otherSegment,otherSegment,otherSegment});
+            Check(EncodingDiagnostic.FlashSegments(four).Count==4,"CRC-checked UFW table and four flash segments");
+            Check(EncodingDiagnostic.Outcome(stockSeed,EncodingDiagnostic.VariantSeed(four))=="match","Matching official-format synthetic variant reports only match");
+            Check(EncodingDiagnostic.Outcome(stockSeed,EncodingDiagnostic.VariantSeed(alternate))=="no match","Different verified variant reports only no match");
+            var inconsistent=UfwFixture(new[]{segment,segment,segment,otherSegment});
+            Check(EncodingDiagnostic.Outcome(stockSeed,EncodingDiagnostic.VariantSeed(inconsistent)).StartsWith("unavailable"),"Inconsistent segment encoding is unavailable, not no match");
+            var corruptUfw=(byte[])four.Clone();corruptUfw[corruptUfw.Length-1]^=1;
+            Check(EncodingDiagnostic.FlashSegments(corruptUfw)==null,"Corrupt UFW flash payload rejected");
+            var corruptTable=(byte[])four.Clone();corruptTable[0x40]^=1;
+            Check(EncodingDiagnostic.FlashSegments(corruptTable)==null,"Corrupt UFW table rejected");
+            Check(EncodingDiagnostic.FlashSegments(UfwFixture(new[]{segment}))==null,"Incomplete variant segment set stays unavailable");
+            Check(EncodingDiagnostic.Outcome(null,stockSeed).StartsWith("unavailable"),"Invalid receiver evidence is unavailable, not no match");
+            Check(EncodingDiagnostic.Compare(synthetic,FirmwareIdentity.Parse(synthetic),null).Contains("not run"),"No package selected is explicit");
+            Check(EncodingDiagnostic.Compare(synthetic,FirmwareIdentity.Parse(synthetic),new byte[64]).Contains("validation failed"),"Unverified vendor input yields no match claim");
+            Reject(()=>FirmwarePackage.ReadDiagnosticVariants(new byte[64]),"Diagnostic variant reader rejects non-allowlisted updater");
             if(args.Length==2)
             {
                 byte[] original=FirmwarePackage.ReadOfficial(args[0]);byte[] built=FirmwarePackage.Build(original);string output=Path.GetFullPath(args[1]);File.WriteAllBytes(output,built);

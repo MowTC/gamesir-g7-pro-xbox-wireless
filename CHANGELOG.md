@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3-test.4 — local application encoding comparison
+
+- Two independent 1.53 root-table reports agree. TeddyHu also reports a different application-header encoding key from both official 5.12 variants; this is an unreplicated observation, not proof of an incompatible receiver.
+- Optional read-only comparison with the locally supplied exact official updater: validate its integrity records, container and both pinned UFW images; require a unique CRC-checked application-table candidate and four consistent, CRC-checked flash segments for each variant. Report match, no match, or unavailable without exporting keys, payload bytes, or device data. The codec and packaging hypotheses are synthetic-tested, not yet hardware validated.
+- Preserve all conversion allowlist and replug checks, existing releases and backup-only transport. No 1.52/1.53 flashing or restoration.
+- Document the new recovery, replacement receiver and headset research track (issue #5).
+
 ## 0.1.3-test.3 — receiver address comparison
 
 - Jared's test.2 report confirms five CRC-valid root entries and termination on a real 1.53 backup; only the last entry fails relative bounds, while absolute bounds fit.

@@ -158,7 +158,7 @@ namespace G7ProXboxWireless
             string product = Product=="JS_3103_DG" ? "JS_3103_DG" : Product=="JS_3103_U_DG" ? "JS_3103_U_DG" : "unrecognized (redacted)";
             string version = Version!=null && Version.Length==4 && Version[0]>='0' && Version[0]<='9' &&
                 Version[1]=='.' && Version[2]>='0' && Version[2]<='9' && Version[3]>='0' && Version[3]<='9' ? Version : "unrecognized (redacted)";
-            return "G7 Pro receiver compatibility report (v0.1.3-test.3, read-only)"+Environment.NewLine+
+            return "G7 Pro receiver compatibility report (v0.1.3-test.4, read-only)"+Environment.NewLine+
                 "Product: "+product+Environment.NewLine+
                 "Firmware: "+version+Environment.NewLine+
                 "Header offset: 0x"+Base.ToString("X")+Environment.NewLine+
@@ -369,16 +369,17 @@ namespace G7ProXboxWireless
         // Derived exclusively from the verified image, never trusted from serialized metadata.
         internal FirmwareIdentity Identity { get; private set; }
         private string layoutReport;
+        private byte[] diagnosticImage;
         internal bool CanConvert { get { return Identity!=null && Identity.CanConvert; } }
         internal void RequireConversion() { Bytes.Require(Identity!=null,"Backup has not been verified."); Identity.RequireStock(); }
-        internal string CompatibilityReport() { Bytes.Require(Identity!=null,"Backup has not been verified."); return Identity.CompatibilityReport()+Environment.NewLine+layoutReport; }
+        internal string CompatibilityReport(byte[] official=null) { Bytes.Require(Identity!=null,"Backup has not been verified."); return Identity.CompatibilityReport()+Environment.NewLine+layoutReport+Environment.NewLine+EncodingDiagnostic.Compare(diagnosticImage,Identity,official); }
         internal static BackupRecord Load(string manifest)
         {
             BackupRecord r; using(var s=File.OpenRead(manifest)) { Bytes.Require(s.Length<16384,"Invalid backup manifest size."); r=(BackupRecord)new DataContractJsonSerializer(typeof(BackupRecord)).ReadObject(s); }
             Bytes.Require(r!=null && r.Schema=="g7pro-xbox-backup-v1" && r.TwoPassMatch && r.Capacity==0x80000 && r.Pass1=="flash-pass-1.bin" && r.Pass2=="flash-pass-2.bin","Backup manifest is incomplete or unsupported.");
             string folder=Path.GetDirectoryName(Path.GetFullPath(manifest)); byte[] a=ReadImage(Path.Combine(folder,r.Pass1)),b=ReadImage(Path.Combine(folder,r.Pass2));
             Bytes.Require(a.SequenceEqual(b) && Bytes.Hash(a)==r.Sha256,"Backup copies differ or fail their SHA-256 check.");
-            var id=FirmwareIdentity.Parse(a); Bytes.Require(id.Product==r.Product && id.Version==r.Version,"Manifest identity differs from its flash data."); r.Identity=id;r.layoutReport=FlashLayoutDiagnostic.Summarize(a,id);
+            var id=FirmwareIdentity.Parse(a); Bytes.Require(id.Product==r.Product && id.Version==r.Version,"Manifest identity differs from its flash data."); r.Identity=id;r.diagnosticImage=a;r.layoutReport=FlashLayoutDiagnostic.Summarize(a,id);
             Bytes.Require(!String.IsNullOrEmpty(r.DiskPnpId) && !String.IsNullOrEmpty(r.UsbId),"Backup receiver identity missing."); return r;
         }
         private static byte[] ReadImage(string path) { Bytes.Require(new FileInfo(path).Length==0x80000,"Backup image size is incorrect."); return File.ReadAllBytes(path); }
